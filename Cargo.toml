@@ -22,6 +22,7 @@ fast_image_resize = "5"
 mimalloc = "0.1.52"
 base64 = "0.23.1"
 tiny_http = "0.12"
+gltf = { version = "1", default-features = false, features = ["import", "utils", "names"] }
 
 [profile.release]
 opt-level = 3

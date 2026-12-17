@@ -1,0 +1,14 @@
+# Hex dumbbell for the gymia-render 3D example (Sculta-Pipe).
+#   sculta eval --strict --scene --out dumbbell.glb dumbbell.sculta
+# The bar runs along X; Z is up. Each head and label is its own part so a scene
+# can animate them separately (parts: head_l, head_r, label_l, label_r, bar).
+_head = cyl(0.42, 0.34, segs=6, axis=x) | bevel(sharp, 0.035, segs=2)
+_rubber = (0.09, 0.09, 0.11)
+head_l = _head | move(-0.72, 0, 0) | mat("rubber", color=_rubber, roughness=0.85)
+head_r = _head | move(0.72, 0, 0) | mat("rubber", color=_rubber, roughness=0.85)
+_collar = cyl(0.17, 0.08, segs=48, axis=x)
+bar = [cyl(0.11, 1.12, segs=48, axis=x), _collar | move(-0.51, 0, 0), _collar | move(0.51, 0, 0)]
+  | mat("chrome", color=(0.82, 0.84, 0.88), metallic=1, roughness=0.2)
+_label = text3d("20KG", height=0.16, depth=0.02) | align(x, center, 0) | align(y, center, 0) | align(z, center, 0)
+label_r = _label | rot(90, 0, 90) | move(0.895, 0, 0) | mat("accent", color=(0.55, 0.42, 1.0), roughness=0.4)
+label_l = _label | rot(90, 0, -90) | move(-0.895, 0, 0) | mat("accent", color=(0.55, 0.42, 1.0), roughness=0.4)

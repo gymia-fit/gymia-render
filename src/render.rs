@@ -47,6 +47,7 @@ pub enum K<'a> {
     Rect(&'a Rect),
     Group(&'a Group),
     Video(&'a Video),
+    Model(&'a Model),
     Empty,
 }
 
@@ -57,6 +58,7 @@ fn margins(n: &Node) -> [f32; 4] {
         Node::Image(i) => i.margin,
         Node::Svg(s) => s.margin,
         Node::Video(v) => v.margin,
+        Node::Model(m) => m.margin,
         _ => [0.0; 4],
     }
 }
@@ -98,6 +100,7 @@ impl<'a> Scene<'a> {
             Node::Rect(r) => L { w: r.w, h: r.h, kind: K::Rect(r) },
             Node::Group(g) => L { w: 0.0, h: 0.0, kind: K::Group(g) },
             Node::Video(v) => L { w: v.w, h: v.h, kind: K::Video(v) },
+            Node::Model(m) => L { w: m.w, h: m.h, kind: K::Model(m) },
             Node::Use { .. } => L { w: 0.0, h: 0.0, kind: K::Empty },
         }
     }
@@ -228,6 +231,7 @@ impl<'a> Scene<'a> {
                 Node::Image(x) => (x.x, x.y),
                 Node::Svg(x) => (x.x, x.y),
                 Node::Video(x) => (x.x, x.y),
+                Node::Model(x) => (x.x, x.y),
                 Node::Rect(x) => (x.x, x.y),
                 _ => (0.0, 0.0),
             };
@@ -283,6 +287,7 @@ impl<'a> Scene<'a> {
             Node::Image(i) => (i.x, i.y),
             Node::Svg(s) => (s.x, s.y),
             Node::Video(v) => (v.x, v.y),
+            Node::Model(m) => (m.x, m.y),
             _ => (0.0, 0.0),
         };
         self.paint(&l, x, y, ctx, parent, opacity);
@@ -297,6 +302,7 @@ impl<'a> Scene<'a> {
             K::Rect(r) => &r.fx,
             K::Group(g) => &g.fx,
             K::Video(v) => &v.fx,
+            K::Model(m) => &m.fx,
             K::Empty => return,
         };
         let op = opacity * fx.opacity;
@@ -429,6 +435,7 @@ impl<'a> Scene<'a> {
             }
             K::Rect(r) => paint_shape(ctx, t, l.w, l.h, &r.r.corners(), r.fill.as_ref(), r.border.as_ref(), &r.shadows, op),
             K::Image(i) => paint_image(ctx, t, i, op),
+            K::Model(m) => paint_model(ctx, t, m, op),
             K::Svg(s) => paint_svg(ctx, t, s, op),
             K::Text(tx, laid) => paint_text(ctx, t, tx, laid, l.w, op),
             _ => {}
@@ -561,6 +568,27 @@ fn grad_key(p: &Paint_) -> Vec<String> {
     match p {
         Paint_::Grad(g) => vec![g.kind.clone(), format!("{},{},{},{},{},{},{}", g.cx, g.cy, g.r, g.x0, g.y0, g.x1, g.y1), format!("{:?}", g.stops)],
         Paint_::Color(c) => vec![c.clone()],
+    }
+}
+
+/// Rasterise the model at device resolution, then draw it like an image.
+fn paint_model(ctx: &mut Ctx, t: Transform, m: &Model, op: f32) {
+    let dev = raster::transform_scale(&t).max(0.01);
+    let (dw, dh) = ((m.w * dev).ceil().max(1.0) as u32, (m.h * dev).ceil().max(1.0) as u32);
+    let pm = match crate::model::render(m, dw, dh) {
+        Ok(pm) => pm,
+        Err(e) => {
+            eprintln!("warn: model {}: {e:#}", m.src);
+            return;
+        }
+    };
+    if blit_scaled(ctx, t, &pm, 0.0, 0.0, m.w, m.h, op) {
+        return;
+    }
+    let st = Transform::from_scale(m.w / pm.width() as f32, m.h / pm.height() as f32);
+    let pat = Pattern::new(pm.as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, op, st);
+    if let Some(path) = raster::rrect(0.0, 0.0, m.w, m.h, [0.0; 4]) {
+        ctx.pm.fill_path(&path, &Paint { shader: pat, anti_alias: true, ..Default::default() }, FillRule::Winding, t, ctx.mask.as_ref());
     }
 }
 
@@ -829,7 +857,7 @@ pub fn render_frame(spec: &Spec, scene: &Scene, idx: usize) -> Pixmap {
         let t = std::time::Instant::now();
         scene.paint_root(n, &mut ctx, Transform::identity(), 1.0);
         if prof {
-            let kind = match n { Node::Group(_) => "group", Node::Rect(_) => "rect", Node::Box(_) => "box", Node::Text(_) => "text", Node::Image(_) => "image", Node::Svg(_) => "svg", Node::Video(_) => "video", Node::Use { .. } => "use" };
+            let kind = match n { Node::Group(_) => "group", Node::Rect(_) => "rect", Node::Box(_) => "box", Node::Text(_) => "text", Node::Image(_) => "image", Node::Svg(_) => "svg", Node::Video(_) => "video", Node::Model(_) => "model", Node::Use { .. } => "use" };
             PROF.lock().unwrap().entry(format!("{i}:{kind}")).or_default().push(t.elapsed().as_secs_f64() * 1000.0);
         }
     }

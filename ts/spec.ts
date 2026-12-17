@@ -45,8 +45,27 @@ export interface TextNode extends Fx {
   x?: number; y?: number; w?: number; anchor?: [number, number]; margin?: Quad;
 }
 export interface VideoNode extends Fx { t: "video"; src: string; x?: number; y?: number; w: number; h: number; time: number; loop?: boolean; fit?: "contain" | "cover" | "fill"; margin?: Quad }
+/** Per-part override, keyed by glTF node / mesh name. `offset` is in model units, `rot` in degrees about the part's centre. */
+export interface PartFx { offset?: [number, number, number]; rot?: [number, number, number]; color?: string; emissive?: string; hidden?: boolean }
+/** A 3D model (.glb / .gltf) drawn into `x, y, w, h`. Rotations in degrees, applied X · Y · Z. */
+export interface ModelNode extends Fx {
+  t: "model"; src: string; x?: number; y?: number; w: number; h: number;
+  rotX?: number; rotY?: number; rotZ?: number;
+  /** 1 = bounding sphere fills the box's shorter side. */
+  zoom?: number;
+  /** Shift in bounding-sphere radii (x right, y up). */
+  pan?: [number, number];
+  fov?: number;
+  /** Direction toward the key light, view space. */
+  light?: [number, number, number];
+  key?: number; ambient?: number; rim?: string; rimStrength?: number; exposure?: number;
+  /** Supersampling 1-4 (default 2). */
+  aa?: number;
+  parts?: Record<string, PartFx>;
+  margin?: Quad;
+}
 export interface UseNode { t: "use"; id: string }
-export type Node = GroupNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | UseNode;
+export type Node = GroupNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
 
 export interface AudioTrack { src: string; atMs?: number; volume?: number; envelope?: [number, number][]; trimMs?: number }
 export interface Encode { crf?: number; preset?: string; pixFmt?: "yuv420p" | "yuvj420p"; audioBitrate?: string; extra?: string[] }

@@ -115,6 +115,7 @@ Relative asset paths resolve against `assetsDir`, else the spec file's folder.
 | `image` | PNG, JPEG or WebP at `x, y, w, h`, optional corner radius                                                                           |
 | `svg`   | Inline markup (`svg`) or a file (`src`), rasterised at device resolution                                                            |
 | `video` | A clip at `time` seconds into the source, `fit: contain / cover / fill`, optional loop                                              |
+| `model` | A 3D model (`.glb` / `.gltf`) at `x, y, w, h`: rotation, zoom, pan, studio lighting, per-part move / rotate / recolour / hide  |
 | `box`   | Flexbox subset: row/col, wrap, gap, justify, align, padding, margin, background, border, shadows, `clip`; placed by `x, y, anchor`  |
 | `text`  | Shaped text with fallback fonts and emoji, weight, line height, letter spacing, uppercase, wrapping, alignment, per-line background, glow shadow, `\n` line breaks |
 | `use`   | A node from `defs` by `id`                                                                                                          |
@@ -126,6 +127,34 @@ through an offscreen layer, as in CSS.
 **Audio:** `{ src, atMs, volume | envelope: [[ms, gain], ...], trimMs }`. Delays are sample-exact at 48 kHz.
 
 **Encode:** `{ crf (18), preset ("veryfast"), pixFmt: "yuv420p" (bt709 tv) | "yuvj420p" (bt601 full), audioBitrate, extra: [ffmpeg args] }`.
+
+## 3D models
+
+A `model` node draws a glTF 2.0 file with a built-in software rasterizer: no GPU,
+no browser, same speed on a laptop and a CI runner. It shades with the file's PBR
+colour, metallic and roughness (textures are ignored), a key light, sky fill, a
+coloured rim light and a soft studio reflection for metals, then supersamples for
+smooth edges.
+
+```json
+{ "t": "model", "src": "3d/dumbbell.glb", "x": 0, "y": 360, "w": 1080, "h": 1080,
+  "rotX": 20, "rotY": -35, "zoom": 0.9, "rim": "#8b6cff",
+  "parts": { "head_l": { "offset": [-1.2, 0, 0], "rot": [180, 0, 0] } } }
+```
+
+Animate it the same way as everything else: change `rotY`, `zoom`, `pan` or a
+part's `offset` per frame. Every named glTF node is a part.
+
+[`examples/dumbbell-3d.mjs`](examples/dumbbell-3d.mjs) is a 6.5 s reel built this way.
+Its model, [`examples/3d/dumbbell.sculta`](examples/3d/dumbbell.sculta), is 14 lines
+of [Sculta](https://github.com/wrong-nebula/sculta), a code-first 3D modeller
+designed for AI agents:
+
+```sh
+sculta eval --strict --scene --out dumbbell.glb dumbbell.sculta
+```
+
+Any tool that exports `.glb` works (Blender, Sculta, online converters).
 
 ## Fonts
 
@@ -154,7 +183,7 @@ individual fast paths.
 ## Roadmap
 
 - TypeScript SDK with keyframes and easing helpers
-- 3D models in scenes
+- Textures and shadows for 3D models
 
 ## License
 

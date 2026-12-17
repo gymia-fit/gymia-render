@@ -179,7 +179,90 @@ pub enum Node {
     Box(BoxNode),
     Text(Text),
     Video(Video),
+    Model(Model),
     Use { id: String },
+}
+
+/// A 3D model (`.glb`) drawn into the box `x, y, w, h`. Rotations are degrees,
+/// applied as X · Y · Z (spin with `rotY`, tilt with `rotX`). glTF is Y-up.
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Model {
+    #[serde(flatten)]
+    pub fx: Fx,
+    pub src: String,
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    #[serde(default)]
+    pub rot_x: f32,
+    #[serde(default)]
+    pub rot_y: f32,
+    #[serde(default)]
+    pub rot_z: f32,
+    /// 1 = the bounding sphere fills the box's shorter side.
+    #[serde(default = "onef")]
+    pub zoom: f32,
+    /// Shift in bounding-sphere radii (x right, y up), after rotation.
+    #[serde(default)]
+    pub pan: [f32; 2],
+    /// Vertical field of view, degrees.
+    #[serde(default = "fov")]
+    pub fov: f32,
+    /// Direction toward the key light in view space (x right, y up, z toward camera).
+    #[serde(default)]
+    pub light: Option<[f32; 3]>,
+    /// Key light intensity.
+    #[serde(default = "key")]
+    pub key: f32,
+    /// Fill (sky/ground) intensity.
+    #[serde(default = "ambient")]
+    pub ambient: f32,
+    /// Rim light colour (edges facing away from the camera).
+    #[serde(default)]
+    pub rim: Option<String>,
+    #[serde(default = "rim_strength")]
+    pub rim_strength: f32,
+    #[serde(default = "onef")]
+    pub exposure: f32,
+    /// Supersampling factor for anti-aliasing (1-4).
+    #[serde(default = "aa")]
+    pub aa: u32,
+    /// Per-part overrides keyed by glTF node / mesh name.
+    #[serde(default)]
+    pub parts: HashMap<String, PartFx>,
+    #[serde(default)]
+    pub margin: [f32; 4],
+}
+fn fov() -> f32 {
+    30.0
+}
+fn key() -> f32 {
+    2.6
+}
+fn ambient() -> f32 {
+    0.9
+}
+fn rim_strength() -> f32 {
+    0.5
+}
+fn aa() -> u32 {
+    2
+}
+
+/// Override for one part of a model: move it (model units, before the model's
+/// rotation), rotate it about its own centre, recolour it or hide it.
+#[derive(Deserialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PartFx {
+    pub offset: [f32; 3],
+    pub rot: [f32; 3],
+    pub color: Option<String>,
+    pub emissive: Option<String>,
+    pub hidden: bool,
 }
 
 /// A playing clip. `time` = seconds into the clip at this frame; `looped`
@@ -455,6 +538,7 @@ impl Node {
             Node::Box(n) => Some(&n.fx),
             Node::Text(n) => Some(&n.fx),
             Node::Video(n) => Some(&n.fx),
+            Node::Model(n) => Some(&n.fx),
             Node::Use { .. } => None,
         }
     }

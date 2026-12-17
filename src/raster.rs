@@ -202,6 +202,7 @@ pub fn clear_caches() {
     c.shadows.write().unwrap().clear();
     c.svgs.write().unwrap().clear();
     c.trees.write().unwrap().clear();
+    crate::model::clear_cache();
 }
 
 pub fn resolve(src: &str) -> PathBuf {
