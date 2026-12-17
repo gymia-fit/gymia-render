@@ -1,0 +1,4 @@
+{
+  "default": "archivo",
+  "fallbacks": { "archivo": ["golos"] }
+}

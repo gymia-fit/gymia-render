@@ -1,0 +1,130 @@
+# gymia-render
+
+**Render video without a browser.** Describe each frame as JSON, get an MP4 back.
+Written in Rust (tiny-skia, resvg, rustybuzz), with frames rendered in parallel and encoded by ffmpeg.
+
+It's a faster alternative to rendering motion graphics with Chromium (Remotion,
+Puppeteer, Playwright frame capture). There's no browser to start, no page to
+load and no screenshot per frame.
+
+| Video (16-thread laptop)            | gymia-render | Chromium-based |
+| ----------------------------------- | ------------ | -------------- |
+| Promo, 879 frames, 1080×1920        | **15 s**     | 46 s (Remotion) |
+| Countdown reel, 507 frames          | **12 s**     | 31 s (Playwright) |
+
+These renders reach SSIM 0.97–0.99 against the browser-rendered originals. The
+rasteriser alone runs at 100–115 frames per second; most of the remaining time is
+the x264 encode.
+
+Built at [GymiaFit](https://gymia.fit), where it renders the app's daily social reels.
+
+## Install
+
+You need [ffmpeg](https://ffmpeg.org/download.html) on your `PATH` and a
+[Rust toolchain](https://rustup.rs).
+
+```sh
+cargo install --git https://github.com/gymia-fit/gymia-render
+```
+
+The binary looks for fonts in a `fonts/` folder next to itself, then in the
+crate folder. Set `GYMIA_RENDER_FONTS` or pass `--fonts DIR` to use your own.
+
+## Quick start
+
+```sh
+git clone https://github.com/gymia-fit/gymia-render && cd gymia-render
+cargo build --release
+node examples/title-card.mjs                                   # writes examples/title-card.json
+./target/release/gymia-render examples/title-card.json -o title-card.mp4
+```
+
+```sh
+gymia-render spec.json -o out.mp4             # MP4 with audio
+gymia-render spec.json --still 45 -o f.png    # one frame as PNG
+gymia-render spec.json --stills 0,45 -o dir/  # several frames
+gymia-render spec.json --bench                # rasterise only, print fps
+```
+
+Other flags: `--threads N`, `--no-audio`, `--ffmpeg PATH`, `--raw` / `--raw-yuv`
+(write raw frames to stdout instead of encoding).
+
+## How it works
+
+The spec is **immediate mode**. `frames[i]` holds the full list of nodes for frame
+`i`, so all animation maths stays in your own code (JS, Python, anything that
+writes JSON), much like a React component reading the current frame.
+gymia-render only lays out, draws and encodes.
+
+```js
+const frames = Array.from({ length: 90 }, (_, f) => [
+  { t: "rect", w: 1080, h: 1920, fill: "#1b1035" },
+  { t: "text", text: "Hello", x: 540, y: 960, anchor: [0.5, 0.5], size: 120, weight: 800,
+    opacity: Math.min(1, f / 15), scale: 0.8 + 0.2 * Math.min(1, f / 15) },
+]);
+writeFileSync("hello.json", JSON.stringify({ width: 1080, height: 1920, fps: 30, frames }));
+```
+
+When consecutive frames start with the same nodes (a static background, say), those layers are drawn once
+and reused. The output is identical.
+
+TypeScript types for the whole spec are in [`ts/spec.ts`](ts/spec.ts).
+
+## Spec
+
+Top level: `{ width, height, fps, background?, assetsDir?, defs?, frames, audio?, encode? }`.
+Relative asset paths resolve against `assetsDir`, else the spec file's folder.
+
+| `t`     | What it draws                                                                                                                       |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `group` | Children with a transform (`tx, ty, scale, rot` about absolute `ox, oy`), opacity and an optional rounded `clip`                    |
+| `rect`  | `x, y, w, h`, radius (one value or four corners), fill (colour, linear or radial gradient), border, CSS-style box shadows           |
+| `image` | PNG, JPEG or WebP at `x, y, w, h`, optional corner radius                                                                           |
+| `svg`   | Inline markup (`svg`) or a file (`src`), rasterised at device resolution                                                            |
+| `video` | A clip at `time` seconds into the source, `fit: contain / cover / fill`, optional loop                                              |
+| `box`   | Flexbox subset: row/col, wrap, gap, justify, align, padding, margin, background, border, shadows, `clip`; placed by `x, y, anchor`  |
+| `text`  | Shaped text with fallback fonts and emoji, weight, line height, letter spacing, uppercase, wrapping, alignment, per-line background, glow shadow, `\n` line breaks |
+| `use`   | A node from `defs` by `id`                                                                                                          |
+
+Every node also takes `tx, ty, scale, rot, origin, opacity`, applied like CSS
+`translate rotate scale` about `origin`. Opacity on a node with children renders
+through an offscreen layer, as in CSS.
+
+**Audio:** `{ src, atMs, volume | envelope: [[ms, gain], ...], trimMs }`. Delays are sample-exact at 48 kHz.
+
+**Encode:** `{ crf (18), preset ("veryfast"), pixFmt: "yuv420p" (bt709 tv) | "yuvj420p" (bt601 full), audioBitrate, extra: [ffmpeg args] }`.
+
+## Fonts
+
+Fonts are `<family>-<weight>.ttf` files, e.g. `inter-400.ttf`, `inter-700.ttf`.
+An optional `fonts.json` in the same folder sets the default family and fallbacks:
+
+```json
+{ "default": "archivo", "fallbacks": { "archivo": ["golos"] } }
+```
+
+Here Golos covers the Cyrillic that Archivo lacks. A text node with an empty or
+unknown `family` uses the default. Weights match like CSS (900 falls back to 800).
+The colour-emoji font is always the last fallback: Segoe UI Emoji on Windows,
+Noto Color Emoji on Linux, or set `GYMIA_RENDER_EMOJI_FONT`.
+
+The bundled fonts are [Archivo](https://fonts.google.com/specimen/Archivo) and
+[Golos Text](https://fonts.google.com/specimen/Golos+Text), both under the SIL
+Open Font License ([`fonts/OFL.txt`](fonts/OFL.txt)).
+
+## Debugging
+
+`GR_PROF=1` with `--bench` prints timings per root node. `GR_NOPREFIX=1` turns off
+layer reuse (for A/B checks). `GR_NOSHADOW`, `GR_NOCLIP` and `GR_SLOWIMG` switch off
+individual fast paths.
+
+## Roadmap
+
+- Studio: a local preview app with a timeline scrubber, hot reload and a render button
+- TypeScript SDK with keyframes and easing helpers
+- 3D models in scenes
+
+## License
+
+Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
+Bundled fonts are under the SIL Open Font License 1.1.
