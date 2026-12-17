@@ -13,7 +13,7 @@ use crate::{raster, render, spec::Spec, video};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,6 +26,8 @@ const DEFAULT_PORT: u16 = 3210;
 const WATCH_INTERVAL: Duration = Duration::from_millis(300);
 const WATCH_DEPTH: usize = 4;
 const SKIP_DIRS: [&str; 5] = ["node_modules", "target", "dist", "build", "out"];
+/// Sample rate the waveform peaks are computed at.
+const PEAK_RATE: f64 = 8000.0;
 
 struct Opts {
     scene: PathBuf,
@@ -79,6 +81,15 @@ struct Job {
     seq: u64,
 }
 
+/// Mixed preview audio for one spec version.
+#[derive(Clone)]
+struct PreviewAudio {
+    version: u64,
+    path: PathBuf,
+    /// Peak level (0..1) per video frame, for the timeline waveform.
+    peaks: Arc<Vec<f32>>,
+}
+
 struct Studio {
     opts: Opts,
     dir: PathBuf,
@@ -88,6 +99,8 @@ struct Studio {
     error: RwLock<Option<String>>,
     version: AtomicU64,
     job: Mutex<Job>,
+    /// Held while building, so concurrent requests wait for one build.
+    audio: Mutex<Option<PreviewAudio>>,
 }
 
 pub fn run(args: Vec<String>) -> Result<()> {
@@ -104,6 +117,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         error: RwLock::new(None),
         version: AtomicU64::new(0),
         job: Mutex::new(Job::default()),
+        audio: Mutex::new(None),
     });
     studio.reload();
 
@@ -360,7 +374,20 @@ impl Studio {
                 self.reload();
                 Ok(json(self.meta()))
             }
-            (Method::Get, "/api/output") => return self.output(req),
+            (Method::Get, "/api/output") => {
+                let path = self.job.lock().unwrap().out.clone();
+                return serve_file(req, path, "video/mp4");
+            }
+            (Method::Get, "/api/audio") => {
+                let path = self.preview_audio().ok().flatten().map(|a| a.path);
+                return serve_file(req, path, "audio/mp4");
+            }
+            (Method::Get, "/api/peaks") => self.preview_audio().map(|a| {
+                json(match a {
+                    Some(a) => serde_json::json!({ "version": a.version, "peaks": a.peaks.as_slice() }),
+                    None => serde_json::json!({ "version": self.version.load(Ordering::SeqCst), "peaks": null }),
+                })
+            }),
             _ => Ok(Response::from_string("not found").with_status_code(404)),
         };
         let resp = result.unwrap_or_else(|e| {
@@ -524,37 +551,105 @@ impl Studio {
         Ok(())
     }
 
-    /// The last rendered MP4, with HTTP range support so the video element can seek.
-    fn output(&self, req: Request) {
-        let path = self.job.lock().unwrap().out.clone();
-        let Some(data) = path.and_then(|p| std::fs::read(p).ok()) else {
-            req.respond(Response::from_string("no render yet").with_status_code(404)).ok();
-            return;
-        };
-        let len = data.len();
-        let range = req
-            .headers()
-            .iter()
-            .find(|h| h.field.equiv("Range"))
-            .and_then(|h| h.value.as_str().strip_prefix("bytes=").map(str::to_string))
-            .and_then(|r| {
-                let (a, b) = r.split_once('-')?;
-                let start: usize = a.parse().ok()?;
-                let end: usize = if b.is_empty() { len - 1 } else { b.parse::<usize>().ok()?.min(len - 1) };
-                (start <= end && start < len).then_some((start, end))
-            });
-        let base = |body: Vec<u8>| {
-            Response::from_data(body)
-                .with_header(header("Content-Type", "video/mp4"))
-                .with_header(header("Accept-Ranges", "bytes"))
-                .with_header(header("Cache-Control", "no-store"))
-        };
-        let resp = match range {
-            Some((s, e)) => base(data[s..=e].to_vec()).with_status_code(206).with_header(header("Content-Range", &format!("bytes {s}-{e}/{len}"))),
-            None => base(data),
-        };
-        req.respond(resp).ok();
+    /// Mix the spec's audio tracks into one AAC file (cached per spec version) and
+    /// measure a peak per video frame. `None` when the scene has no audio.
+    fn preview_audio(&self) -> Result<Option<PreviewAudio>> {
+        let (spec, version) = self.snapshot()?;
+        if spec.audio.is_empty() {
+            return Ok(None);
+        }
+        let mut cache = self.audio.lock().unwrap();
+        if let Some(a) = cache.as_ref().filter(|a| a.version == version) {
+            return Ok(Some(a.clone()));
+        }
+        std::fs::create_dir_all(&self.out_dir).with_context(|| format!("create {}", self.out_dir.display()))?;
+        let path = self.out_dir.join(format!("{}.preview.m4a", self.stem));
+        let n = spec.frames.len();
+        let dur = n as f64 / spec.fps;
+        let tracks: Vec<&crate::spec::AudioTrack> = spec.audio.iter().collect();
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+        for t in &tracks {
+            cmd.arg("-i").arg(raster::resolve(&t.src));
+        }
+        let out = cmd
+            .args(["-filter_complex", &crate::audio_mix_filter(&tracks, 0, dur), "-map", "[aout]", "-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"])
+            .arg(&path)
+            .stdin(Stdio::null())
+            .output()
+            .context("run ffmpeg for the preview audio")?;
+        if !out.status.success() {
+            bail!("preview audio failed:\n{}", tail(&out.stderr, 12));
+        }
+        let peaks = frame_peaks(&path, spec.fps, n)?;
+        let a = PreviewAudio { version, path, peaks: Arc::new(peaks) };
+        *cache = Some(a.clone());
+        Ok(Some(a))
     }
+}
+
+/// Peak level per video frame of an audio file (mono mixdown at `PEAK_RATE`), scaled so the loudest frame is 1.
+fn frame_peaks(path: &Path, fps: f64, frames: usize) -> Result<Vec<f32>> {
+    let mut child = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-ac", "1", "-ar", &PEAK_RATE.to_string(), "-f", "f32le", "-"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .context("run ffmpeg for the waveform")?;
+    let mut bytes = vec![];
+    child.stdout.take().expect("piped stdout").read_to_end(&mut bytes)?;
+    child.wait()?;
+    let samples: Vec<f32> = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]).abs()).collect();
+    let per_frame = PEAK_RATE / fps;
+    let mut peaks: Vec<f32> = (0..frames)
+        .map(|f| {
+            let a = (f as f64 * per_frame) as usize;
+            let b = (((f + 1) as f64 * per_frame) as usize).min(samples.len());
+            samples.get(a..b).map(|s| s.iter().cloned().fold(0.0, f32::max)).unwrap_or(0.0)
+        })
+        .collect();
+    let max = peaks.iter().cloned().fold(0.0, f32::max);
+    if max > 0.0 {
+        peaks.iter_mut().for_each(|p| *p = (*p / max * 1000.0).round() / 1000.0);
+    }
+    Ok(peaks)
+}
+
+/// Serve a file with HTTP range support (media elements need it to seek); 404 when missing.
+fn serve_file(req: Request, path: Option<PathBuf>, content_type: &str) {
+    let Some(data) = path.and_then(|p| std::fs::read(p).ok()) else {
+        req.respond(Response::from_string("not available").with_status_code(404)).ok();
+        return;
+    };
+    let len = data.len();
+    let range = req
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Range"))
+        .and_then(|h| h.value.as_str().strip_prefix("bytes=").map(str::to_string))
+        .and_then(|r| parse_range(&r, len));
+    let base = |body: Vec<u8>| {
+        Response::from_data(body)
+            .with_header(header("Content-Type", content_type))
+            .with_header(header("Accept-Ranges", "bytes"))
+            .with_header(header("Cache-Control", "no-store"))
+    };
+    let resp = match range {
+        Some((s, e)) => base(data[s..=e].to_vec()).with_status_code(206).with_header(header("Content-Range", &format!("bytes {s}-{e}/{len}"))),
+        None => base(data),
+    };
+    req.respond(resp).ok();
+}
+
+/// `a-b` / `a-` byte range (after `bytes=`) clamped to `len`; None when unsatisfiable.
+fn parse_range(r: &str, len: usize) -> Option<(usize, usize)> {
+    let (a, b) = r.split_once('-')?;
+    let start: usize = a.parse().ok()?;
+    let end: usize = if b.is_empty() { len.checked_sub(1)? } else { b.parse::<usize>().ok()?.min(len.checked_sub(1)?) };
+    (start <= end && start < len).then_some((start, end))
 }
 
 fn json(v: serde_json::Value) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -586,6 +681,15 @@ mod tests {
     fn strips_windows_verbatim_prefix() {
         assert_eq!(strip_verbatim(PathBuf::from(r"\\?\C:\a\b.mjs")), PathBuf::from(r"C:\a\b.mjs"));
         assert_eq!(strip_verbatim(PathBuf::from("/home/a.mjs")), PathBuf::from("/home/a.mjs"));
+    }
+
+    #[test]
+    fn parses_ranges() {
+        assert_eq!(parse_range("0-99", 1000), Some((0, 99)));
+        assert_eq!(parse_range("900-", 1000), Some((900, 999)));
+        assert_eq!(parse_range("0-5000", 1000), Some((0, 999)));
+        assert_eq!(parse_range("1000-", 1000), None);
+        assert_eq!(parse_range("0-", 0), None);
     }
 
     #[test]

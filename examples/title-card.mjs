@@ -57,7 +57,12 @@ function frame(ms) {
 }
 
 const frames = Array.from({ length: Math.ceil((TOTAL_MS / 1000) * FPS) }, (_, f) => frame((f / FPS) * 1000));
-const spec = { width: W, height: H, fps: FPS, background: "#000", frames };
+// Sound: a low hit as the title lands, a pop for each chip (files in examples/assets).
+const audio = [
+  { src: "assets/whoomp.wav", atMs: 150, volume: 0.9 },
+  ...[1100, 1250, 1400].map((atMs) => ({ src: "assets/pop.wav", atMs, volume: 0.7 })),
+];
+const spec = { width: W, height: H, fps: FPS, background: "#000", frames, audio };
 if (process.env.GYMIA_RENDER_STUDIO) {
   // The studio reads the spec from stdout.
   process.stdout.write(JSON.stringify(spec));

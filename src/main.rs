@@ -96,6 +96,27 @@ pub(crate) fn default_fonts_dir() -> PathBuf {
     candidates.into_iter().flatten().find(|p| p.is_dir()).unwrap_or_else(|| "fonts".into())
 }
 
+/// ffmpeg `-filter_complex` that mixes `tracks` (ffmpeg inputs `first_input..`) into `[aout]`:
+/// each trimmed, resampled to 48 kHz stereo, delayed sample-exactly, gain/envelope applied,
+/// then summed and padded/cut to exactly `dur` seconds.
+pub(crate) fn audio_mix_filter(tracks: &[&spec::AudioTrack], first_input: usize, dur: f64) -> String {
+    let mut fg = String::new();
+    for (i, t) in tracks.iter().enumerate() {
+        let delay = (t.at_ms.max(0.0) * 48.0).round() as i64; // samples @48k, sample-exact
+        let vol = if t.envelope.len() >= 2 { format!("volume='{}':eval=frame", envelope_expr(&t.envelope)) } else { format!("volume={:.4}", t.volume) };
+        fg.push_str(&format!(
+            "[{}:a]atrim=start={:.4},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=delays={delay}S:all=1,{vol}[a{i}];",
+            i + first_input,
+            t.trim_ms / 1000.0
+        ));
+    }
+    for i in 0..tracks.len() {
+        fg.push_str(&format!("[a{i}]"));
+    }
+    fg.push_str(&format!("amix=inputs={}:normalize=0:duration=longest:dropout_transition=0,apad,atrim=end={dur:.4}[aout]", tracks.len()));
+    fg
+}
+
 fn envelope_expr(env: &[[f64; 2]]) -> String {
     let pts: Vec<(f64, f64)> = env.iter().map(|p| (p[0] / 1000.0, p[1])).collect();
     let mut expr = format!("{:.5}", pts.last().unwrap().1);
@@ -215,20 +236,7 @@ fn main() -> Result<()> {
         )
     };
     if !tracks.is_empty() {
-        let mut fg = String::new();
-        for (i, t) in tracks.iter().enumerate() {
-            let delay = (t.at_ms.max(0.0) * 48.0).round() as i64; // samples @48k, sample-exact
-            let vol = if t.envelope.len() >= 2 { format!("volume='{}':eval=frame", envelope_expr(&t.envelope)) } else { format!("volume={:.4}", t.volume) };
-            fg.push_str(&format!(
-                "[{}:a]atrim=start={:.4},asetpts=PTS-STARTPTS,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,adelay=delays={delay}S:all=1,{vol}[a{i}];",
-                i + 1,
-                t.trim_ms / 1000.0
-            ));
-        }
-        for i in 0..tracks.len() {
-            fg.push_str(&format!("[a{i}]"));
-        }
-        fg.push_str(&format!("amix=inputs={}:normalize=0:duration=longest:dropout_transition=0,apad,atrim=end={dur:.4}[aout]", tracks.len()));
+        let fg = audio_mix_filter(&tracks, 1, dur);
         cmd.args(["-filter_complex", &fg, "-map", "0:v", "-map", "[aout]"]);
     } else {
         cmd.args(["-map", "0:v"]);

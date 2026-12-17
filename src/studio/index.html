@@ -73,6 +73,7 @@
   /* transport */
   .transport { grid-area: transport; border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px 12px; }
   .scrub { position: relative; height: 28px; cursor: pointer; touch-action: none; }
+  .wave { position: absolute; left: 0; top: 4px; width: 100%; height: 20px; pointer-events: none; opacity: 0.9; }
   .track { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--panel-2); }
   .fill { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--accent); }
   .ticks { position: absolute; inset: 0; pointer-events: none; }
@@ -134,6 +135,7 @@
 
   @media (max-width: 900px) {
     body { grid-template-columns: 1fr; grid-template-rows: 48px 1fr auto auto; grid-template-areas: "top" "stage" "transport" "side"; overflow: auto; }
+    main { min-height: 70vh; }
     aside { border-left: 0; border-top: 1px solid var(--line); }
     .chips { display: none; }
   }
@@ -163,6 +165,7 @@
 
 <div class="transport">
   <div class="scrub" id="scrub">
+    <canvas class="wave" id="wave" hidden></canvas>
     <div class="track"></div>
     <div class="ticks" id="ticks"></div>
     <div class="fill" id="fill"></div>
@@ -191,6 +194,9 @@
     <div class="perf tabular" id="perf"></div>
     <button class="icon-btn toggled" id="loop" title="Loop (L)" aria-label="Loop" aria-pressed="true">
       <svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z"/></svg>
+    </button>
+    <button class="icon-btn" id="mute" title="Mute (M)" aria-label="Mute" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" id="muteIcon"></svg>
     </button>
     <button class="icon-btn" id="safeBtn" title="Safe zones for vertical video (S)" aria-label="Safe zones" aria-pressed="false">
       <svg viewBox="0 0 24 24"><path d="M3 3h6v2H5v4H3zm12 0h6v6h-2V5h-4zM3 15h2v4h4v2H3zm16 0h2v6h-6v-2h4z"/></svg>
@@ -236,6 +242,7 @@
       <kbd>Home End</kbd><span>Start / end</span>
       <kbd>L</kbd><span>Loop</span>
       <kbd>S</kbd><span>Safe zones</span>
+      <kbd>M</kbd><span>Mute</span>
     </div>
   </section>
 </aside>
@@ -247,7 +254,12 @@ const state = {
   meta: null, version: 0, frame: 0, playing: false, loop: true, safe: false,
   quality: 0.5, blobs: new Map(), inflight: new Map(), lastDrawn: -1, drawSeq: 0,
   clock: null, renderMs: [], shownFps: 0, job: null,
+  audioVersion: 0, peaks: null, muted: false, audioOk: false,
 };
+const audio = new Audio();
+audio.preload = "auto";
+const SPEAKER = '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 8.5a4.5 4.5 0 0 1 0 7M18.5 6a8 8 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
+const SPEAKER_OFF = '<path d="M4 9v6h4l5 4V5L8 9z"/><path d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>';
 const MAX_INFLIGHT = 4;
 const PREFETCH = 12;
 const canvas = $("canvas");
@@ -393,7 +405,7 @@ function applyMeta(m) {
   $("info").innerHTML = `
     <dt>File</dt><dd>${escapeHtml(m.path)}</dd>
     <dt>Type</dt><dd>${m.kind === "script" ? "Script (re-runs on save)" : "Spec JSON"}</dd>
-    <dt>Audio</dt><dd>${m.audioTracks ? `${m.audioTracks} track${m.audioTracks > 1 ? "s" : ""} (in the MP4, not the preview)` : "None"}</dd>
+    <dt>Audio</dt><dd>${m.audioTracks ? `${m.audioTracks} track${m.audioTracks > 1 ? "s" : ""}, mixed for the preview` : "None"}</dd>
     <dt>Loaded</dt><dd>${new Date().toLocaleTimeString()} in ${Math.round(m.loadMs)} ms</dd>`;
   $("frameWrap").hidden = false;
   $("empty").hidden = true;
@@ -403,6 +415,7 @@ function applyMeta(m) {
   updateTransport();
   updateRenderUi();
   draw(state.frame);
+  loadAudio(m);
   if (!first) flashStatus();
 }
 
@@ -426,11 +439,85 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 }
 
+/* ---------- audio ---------- */
+/** Audio drives the playback clock when the scene has sound and it is ready. */
+const audioClock = () => state.audioOk && audio.readyState >= 2;
+
+async function loadAudio(m) {
+  if (!m.audioTracks) {
+    state.audioOk = false; state.peaks = null; state.audioVersion = m.version;
+    audio.removeAttribute("src"); audio.load();
+    $("mute").hidden = true; $("wave").hidden = true;
+    return;
+  }
+  if (state.audioVersion === m.version) return;
+  state.audioVersion = m.version;
+  $("mute").hidden = false;
+  try {
+    // Builds the mix on the server; the audio file is ready once this returns.
+    const r = await fetch("/api/peaks");
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    if (j.version !== state.version) return; // a newer reload is on its way
+    state.peaks = j.peaks;
+    const wasPlaying = state.playing;
+    if (wasPlaying) audio.pause();
+    audio.src = `/api/audio?v=${j.version}`;
+    state.audioOk = true;
+    drawWave();
+    if (wasPlaying) { state.clock = { t0: performance.now(), f0: state.frame }; syncAudio(true); }
+  } catch (e) {
+    state.audioOk = false;
+    console.warn("preview audio:", e);
+  }
+}
+
+function syncAudio(play) {
+  if (!state.audioOk) return;
+  audio.muted = state.muted;
+  audio.currentTime = state.frame / fps();
+  if (play) audio.play().catch(() => { state.audioOk = false; });
+}
+
+function drawWave() {
+  const c = $("wave");
+  c.hidden = !state.peaks;
+  if (!state.peaks) return;
+  const dpr = devicePixelRatio || 1;
+  c.width = Math.round(c.clientWidth * dpr);
+  c.height = Math.round(c.clientHeight * dpr);
+  const g = c.getContext("2d");
+  g.clearRect(0, 0, c.width, c.height);
+  g.fillStyle = "#5c6273";
+  const n = state.peaks.length;
+  const cols = Math.min(n, Math.floor(c.width / (2 * dpr)));
+  const mid = c.height / 2;
+  for (let i = 0; i < cols; i++) {
+    const a = Math.floor((i * n) / cols), b = Math.max(a + 1, Math.floor(((i + 1) * n) / cols));
+    let p = 0;
+    for (let k = a; k < b; k++) p = Math.max(p, state.peaks[k]);
+    const h = Math.max(1, p * (c.height - 2));
+    g.fillRect((i * c.width) / cols, mid - h / 2, Math.max(1, c.width / cols - dpr), h);
+  }
+}
+
+function toggleMute() {
+  state.muted = !state.muted;
+  audio.muted = state.muted;
+  $("mute").classList.toggle("toggled", state.muted);
+  $("mute").setAttribute("aria-pressed", String(state.muted));
+  $("mute").setAttribute("aria-label", state.muted ? "Unmute" : "Mute");
+  $("muteIcon").innerHTML = state.muted ? SPEAKER_OFF : SPEAKER;
+}
+
 /* ---------- playback ---------- */
 function seek(f) {
   state.frame = Math.max(0, Math.min(lastFrame(), Math.round(f)));
   if (!state.playing) history.replaceState(null, "", `#f=${state.frame}`);
-  if (state.playing) state.clock = { t0: performance.now(), f0: state.frame };
+  if (state.playing) {
+    state.clock = { t0: performance.now(), f0: state.frame };
+    syncAudio(true);
+  }
   updateTransport();
   draw(state.frame);
 }
@@ -442,11 +529,13 @@ function play() {
   state.clock = { t0: performance.now(), f0: state.frame };
   state.fpsWindow = [];
   setPlayIcon();
+  syncAudio(true);
   requestAnimationFrame(tick);
 }
 
 function pause() {
   state.playing = false;
+  audio.pause();
   setPlayIcon();
   updateTransport();
   history.replaceState(null, "", `#f=${state.frame}`);
@@ -454,10 +543,24 @@ function pause() {
 
 function tick(now) {
   if (!state.playing) return;
-  let due = state.clock.f0 + Math.floor(((now - state.clock.t0) / 1000) * fps());
-  if (due > lastFrame()) {
-    if (state.loop) { state.clock = { t0: now, f0: 0 }; due = 0; }
+  const withAudio = audioClock();
+  let due = withAudio
+    ? Math.floor(audio.currentTime * fps() + 1e-6)
+    : state.clock.f0 + Math.floor(((now - state.clock.t0) / 1000) * fps());
+  if (due > lastFrame() || (withAudio && audio.ended)) {
+    if (state.loop) { state.clock = { t0: now, f0: 0 }; due = 0; state.frame = 0; syncAudio(true); }
     else { state.frame = lastFrame(); draw(state.frame); pause(); return; }
+  }
+  if (withAudio && due !== state.frame && !state.blobs.has(key(due))) {
+    // The sound keeps going: show the newest frame that is ready, fetch ahead of
+    // the playhead, and never queue more than MAX_INFLIGHT requests.
+    for (let f = due - 1; f > state.frame && f >= due - 2 * PREFETCH; f--) {
+      if (state.blobs.has(key(f))) { state.frame = f; draw(f); updateTransport(); break; }
+    }
+    if (state.inflight.size < MAX_INFLIGHT) fetchFrame(due).catch(() => {});
+    prefetch(due);
+    requestAnimationFrame(tick);
+    return;
   }
   if (due !== state.frame) {
     if (state.blobs.has(key(due))) {
@@ -503,6 +606,7 @@ $("toStart").onclick = () => seek(0);
 $("toEnd").onclick = () => { pause(); seek(lastFrame()); };
 $("loop").onclick = () => toggleLoop();
 $("safeBtn").onclick = () => toggleSafe();
+$("mute").onclick = () => toggleMute();
 $("quality").onchange = (e) => {
   state.quality = parseFloat(e.target.value);
   state.blobs.clear();
@@ -532,9 +636,10 @@ document.addEventListener("keydown", (e) => {
     case "End": e.preventDefault(); pause(); seek(lastFrame()); break;
     case "l": case "L": toggleLoop(); break;
     case "s": case "S": if (!$("safeBtn").hidden) toggleSafe(); break;
+    case "m": case "M": if (!$("mute").hidden) toggleMute(); break;
   }
 });
-window.addEventListener("resize", fitStage);
+window.addEventListener("resize", () => { fitStage(); drawWave(); });
 
 /* ---------- render ---------- */
 $("renderBtn").onclick = async () => {
@@ -625,6 +730,7 @@ async function poll() {
     if (state.job.out) shownSeq = 0;
   } catch { /* ignore */ }
   setPlayIcon();
+  $("muteIcon").innerHTML = SPEAKER;
   // Deep link: #f=120 opens at frame 120.
   const linked = /(?:^#|&)f=(\d+)/.exec(location.hash);
   if (linked) state.frame = parseInt(linked[1], 10);

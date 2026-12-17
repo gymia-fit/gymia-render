@@ -62,6 +62,8 @@ gymia-render studio examples/title-card.mjs
 - **Live reload.** Save the scene and the preview updates. Errors appear over the
   preview while the last good version stays on screen.
 - **Timeline.** Scrub, play at full frame rate, step one frame at a time and loop.
+- **Sound.** The scene's audio tracks are mixed for the preview and play in sync
+  with the picture, with a waveform on the timeline and a mute button.
 - **Safe zones.** For 9:16 video, an overlay marks the area TikTok, Reels and
   Shorts keep clear of their buttons and captions (approximate).
 - **Export.** Render the MP4 with one click, watch it in the side panel, or save
@@ -151,7 +153,6 @@ individual fast paths.
 
 ## Roadmap
 
-- Audio in the studio preview
 - TypeScript SDK with keyframes and easing helpers
 - 3D models in scenes
 
