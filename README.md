@@ -49,6 +49,37 @@ gymia-render spec.json --bench                # rasterise only, print fps
 Other flags: `--threads N`, `--no-audio`, `--ffmpeg PATH`, `--raw` / `--raw-yuv`
 (write raw frames to stdout instead of encoding).
 
+## Studio
+
+A local preview app, started from the same binary:
+
+```sh
+gymia-render studio examples/title-card.mjs
+```
+
+![gymia-render studio](docs/studio.png)
+
+- **Live reload.** Save the scene and the preview updates. Errors appear over the
+  preview while the last good version stays on screen.
+- **Timeline.** Scrub, play at full frame rate, step one frame at a time and loop.
+- **Safe zones.** For 9:16 video, an overlay marks the area TikTok, Reels and
+  Shorts keep clear of their buttons and captions (approximate).
+- **Export.** Render the MP4 with one click, watch it in the side panel, or save
+  the current frame as a full-resolution PNG.
+
+The scene can be a spec JSON file or a script. Scripts (`.mjs`, `.js`, or `.ts` on
+Node 22.6+) run again on every save, with `GYMIA_RENDER_STUDIO=1` set, and print
+the spec JSON to stdout:
+
+```js
+if (process.env.GYMIA_RENDER_STUDIO) process.stdout.write(JSON.stringify(spec));
+else writeFileSync("scene.json", JSON.stringify(spec));
+```
+
+Any other build step works with `--cmd "python make_scene.py"`. Other options:
+`--port N` (default 3210) and `--no-open`. The studio only listens on
+127.0.0.1. Rendered files go to an `out/` folder next to the scene.
+
 ## How it works
 
 The spec is **immediate mode**. `frames[i]` holds the full list of nodes for frame
@@ -120,7 +151,7 @@ individual fast paths.
 
 ## Roadmap
 
-- Studio: a local preview app with a timeline scrubber, hot reload and a render button
+- Audio in the studio preview
 - TypeScript SDK with keyframes and easing helpers
 - 3D models in scenes
 

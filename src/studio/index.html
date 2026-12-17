@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>gymia-render studio</title>
+<style>
+  :root {
+    --bg: #0d0e12;
+    --panel: #15171d;
+    --panel-2: #1c1f27;
+    --line: #262a34;
+    --text: #e8eaf0;
+    --muted: #8b91a1;
+    --faint: #5c6273;
+    --accent: #8b6cff;
+    --accent-2: #a58dff;
+    --ok: #3ccf8e;
+    --warn: #f5b544;
+    --err: #ff5d6c;
+    --radius: 10px;
+    --mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: grid; grid-template-rows: 48px 1fr auto; grid-template-columns: 1fr 320px;
+    grid-template-areas: "top top" "stage side" "transport side";
+    overflow: hidden;
+  }
+  button { font: inherit; color: inherit; }
+  .tabular { font-variant-numeric: tabular-nums; }
+
+  /* top bar */
+  header {
+    grid-area: top; display: flex; align-items: center; gap: 14px; padding: 0 16px;
+    border-bottom: 1px solid var(--line); background: var(--panel); min-width: 0;
+  }
+  .brand { font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
+  .brand span { color: var(--accent-2); }
+  .scene { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .chips { display: flex; gap: 6px; margin-left: auto; flex-wrap: nowrap; }
+  .chip { padding: 3px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
+  .status { display: flex; align-items: center; gap: 7px; white-space: nowrap; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
+  .status.live .dot { background: var(--ok); box-shadow: 0 0 0 3px #3ccf8e22; }
+  .status.busy .dot { background: var(--warn); }
+  .status.error .dot { background: var(--err); }
+
+  /* stage */
+  main { grid-area: stage; position: relative; overflow: hidden; display: grid; place-items: center; padding: 24px;
+    background:
+      radial-gradient(circle at 50% 40%, #1a1c25 0, transparent 70%),
+      var(--bg); }
+  .frame-wrap { position: relative; box-shadow: 0 20px 60px #0009, 0 0 0 1px var(--line); border-radius: 4px; overflow: hidden; }
+  canvas { display: block; width: 100%; height: 100%; }
+  .safe { position: absolute; inset: 0; pointer-events: none; display: none; }
+  .safe.on { display: block; }
+  .safe .zone { position: absolute; border: 1.5px dashed #ffffffb0; border-radius: 6px; box-shadow: 0 0 0 9999px #00000059; }
+  .safe .label { position: absolute; left: 8px; top: 6px; font-size: 11px; color: #fff; background: #0008; padding: 1px 6px; border-radius: 4px; }
+  .empty { color: var(--muted); text-align: center; max-width: 380px; }
+  .error-box {
+    position: absolute; left: 24px; right: 24px; bottom: 24px; max-height: 45%; overflow: auto;
+    background: #2a1218f2; border: 1px solid #ff5d6c66; border-radius: var(--radius); padding: 14px 16px; display: none;
+  }
+  .error-box.on { display: block; }
+  .error-box h3 { margin: 0 0 6px; font-size: 13px; color: var(--err); }
+  .error-box pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; color: #ffd6da; }
+  .error-box p { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+
+  /* transport */
+  .transport { grid-area: transport; border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px 12px; }
+  .scrub { position: relative; height: 28px; cursor: pointer; touch-action: none; }
+  .track { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--panel-2); }
+  .fill { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--accent); }
+  .ticks { position: absolute; inset: 0; pointer-events: none; }
+  .ticks i { position: absolute; top: 20px; width: 1px; height: 5px; background: var(--faint); }
+  .ticks b { position: absolute; top: 0; font: 10px var(--mono); color: var(--faint); transform: translateX(-50%); font-weight: 400; }
+  .head { position: absolute; top: 6px; width: 14px; height: 16px; margin-left: -7px; border-radius: 4px; background: #fff; box-shadow: 0 1px 4px #0008; }
+  .hover-tip { position: absolute; top: -22px; transform: translateX(-50%); font: 11px var(--mono); background: #000c; padding: 1px 6px; border-radius: 4px; display: none; white-space: nowrap; }
+  .scrub:hover .hover-tip { display: block; }
+  .controls { display: flex; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; }
+  @media (max-width: 1100px) { #frameNo { display: none; } }
+  .icon-btn {
+    width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px;
+    background: transparent; color: var(--text); cursor: pointer; transition: background-color .12s, transform .12s;
+  }
+  .icon-btn:hover { background: var(--panel-2); }
+  .icon-btn:active { transform: scale(0.96); }
+  .icon-btn.play { width: 40px; height: 40px; background: var(--panel-2); }
+  .icon-btn.toggled { color: var(--accent-2); background: #8b6cff1f; }
+  .icon-btn svg { width: 18px; height: 18px; fill: currentColor; }
+  .time { font: 13px var(--mono); margin-left: 8px; white-space: nowrap; }
+  .time .dim { color: var(--faint); }
+  .spacer { flex: 1; }
+  .perf { color: var(--faint); font-size: 12px; margin-right: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  select {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
+    height: 32px; padding: 0 8px; font: inherit; cursor: pointer;
+  }
+
+  /* side panel */
+  aside { grid-area: side; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 18px; }
+  section h2 { margin: 0 0 10px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+  .primary {
+    width: 100%; height: 40px; border: 0; border-radius: 9px; background: var(--accent); color: #fff; font-weight: 600;
+    cursor: pointer; transition: background-color .12s, transform .12s;
+  }
+  .primary:hover { background: var(--accent-2); }
+  .primary:active { transform: scale(0.98); }
+  .primary:disabled { background: var(--panel-2); color: var(--faint); cursor: default; transform: none; }
+  .secondary {
+    width: 100%; height: 36px; border: 1px solid var(--line); border-radius: 9px; background: transparent; color: var(--text);
+    cursor: pointer; transition: background-color .12s; text-decoration: none; display: grid; place-items: center;
+  }
+  .secondary:hover { background: var(--panel-2); }
+  .progress { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; margin-top: 10px; display: none; }
+  .progress.on { display: block; }
+  .progress div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 8px; word-break: break-all; }
+  .note.err { color: var(--err); white-space: pre-wrap; font-family: var(--mono); word-break: normal; }
+  .note.warn { color: var(--warn); }
+  .result { display: none; margin-top: 12px; }
+  .result.on { display: block; }
+  .result video { width: 100%; border-radius: 8px; background: #000; max-height: 340px; }
+  .result .row { display: flex; gap: 8px; margin-top: 8px; }
+  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; }
+  dt { color: var(--faint); }
+  dd { margin: 0; color: var(--muted); word-break: break-all; }
+  .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; color: var(--muted); }
+  kbd { justify-self: start; font: 11px var(--mono); padding: 1px 6px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); white-space: nowrap; }
+
+  @media (max-width: 900px) {
+    body { grid-template-columns: 1fr; grid-template-rows: 48px 1fr auto auto; grid-template-areas: "top" "stage" "transport" "side"; overflow: auto; }
+    aside { border-left: 0; border-top: 1px solid var(--line); }
+    .chips { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">gymia-render <span>studio</span></div>
+  <div class="scene" id="scene">Loading…</div>
+  <div class="chips" id="chips"></div>
+  <div class="status" id="status"><span class="dot"></span><span id="statusText">Connecting</span></div>
+</header>
+
+<main id="stage">
+  <div class="frame-wrap" id="frameWrap" hidden>
+    <canvas id="canvas"></canvas>
+    <div class="safe" id="safe"><div class="zone" id="safeZone"><span class="label">Safe zone (approx.)</span></div></div>
+  </div>
+  <div class="empty" id="empty">Waiting for the scene…</div>
+  <div class="error-box" id="errorBox">
+    <h3>Scene error</h3>
+    <pre id="errorText"></pre>
+    <p>Fix the scene and save. The preview reloads by itself and keeps showing the last good version until then.</p>
+  </div>
+</main>
+
+<div class="transport">
+  <div class="scrub" id="scrub">
+    <div class="track"></div>
+    <div class="ticks" id="ticks"></div>
+    <div class="fill" id="fill"></div>
+    <div class="head" id="head"></div>
+    <div class="hover-tip" id="tip"></div>
+  </div>
+  <div class="controls">
+    <button class="icon-btn" id="toStart" title="Go to start (Home)" aria-label="Go to start">
+      <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg>
+    </button>
+    <button class="icon-btn" id="prev" title="Previous frame (←)" aria-label="Previous frame">
+      <svg viewBox="0 0 24 24"><path d="M15.5 5v14L6 12z"/></svg>
+    </button>
+    <button class="icon-btn play" id="play" title="Play / pause (Space)" aria-label="Play">
+      <svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4.5v15L19.5 12z"/></svg>
+    </button>
+    <button class="icon-btn" id="next" title="Next frame (→)" aria-label="Next frame">
+      <svg viewBox="0 0 24 24"><path d="M8.5 5v14L18 12z"/></svg>
+    </button>
+    <button class="icon-btn" id="toEnd" title="Go to end (End)" aria-label="Go to end">
+      <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
+    </button>
+    <div class="time tabular" id="time">00:00.00 <span class="dim">/ 00:00.00</span></div>
+    <div class="time tabular" id="frameNo"><span class="dim">frame</span> 0</div>
+    <div class="spacer"></div>
+    <div class="perf tabular" id="perf"></div>
+    <button class="icon-btn toggled" id="loop" title="Loop (L)" aria-label="Loop" aria-pressed="true">
+      <svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z"/></svg>
+    </button>
+    <button class="icon-btn" id="safeBtn" title="Safe zones for vertical video (S)" aria-label="Safe zones" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><path d="M3 3h6v2H5v4H3zm12 0h6v6h-2V5h-4zM3 15h2v4h4v2H3zm16 0h2v6h-6v-2h4z"/></svg>
+    </button>
+    <select id="quality" title="Preview quality">
+      <option value="0.5">Half res</option>
+      <option value="1">Full res</option>
+    </select>
+  </div>
+</div>
+
+<aside>
+  <section>
+    <h2>Export</h2>
+    <button class="primary" id="renderBtn" disabled>Render MP4</button>
+    <div class="progress" id="progress"><div id="progressBar"></div></div>
+    <div class="note" id="renderNote">Renders with audio at full quality.</div>
+    <div class="result" id="result">
+      <video id="video" controls playsinline></video>
+      <div class="row">
+        <a class="secondary" id="download" href="/api/output" download>Download MP4</a>
+      </div>
+      <div class="note" id="outPath"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Frame</h2>
+    <a class="secondary" id="stillBtn" href="#" download>Save this frame as PNG</a>
+  </section>
+
+  <section>
+    <h2>Scene</h2>
+    <dl id="info"></dl>
+  </section>
+
+  <section>
+    <h2>Keys</h2>
+    <div class="keys">
+      <kbd>Space</kbd><span>Play / pause</span>
+      <kbd>← →</kbd><span>Step one frame</span>
+      <kbd>Shift ← →</kbd><span>Step one second</span>
+      <kbd>Home End</kbd><span>Start / end</span>
+      <kbd>L</kbd><span>Loop</span>
+      <kbd>S</kbd><span>Safe zones</span>
+    </div>
+  </section>
+</aside>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const state = {
+  meta: null, version: 0, frame: 0, playing: false, loop: true, safe: false,
+  quality: 0.5, blobs: new Map(), inflight: new Map(), lastDrawn: -1, drawSeq: 0,
+  clock: null, renderMs: [], shownFps: 0, job: null,
+};
+const MAX_INFLIGHT = 4;
+const PREFETCH = 12;
+const canvas = $("canvas");
+const ctx2d = canvas.getContext("2d");
+
+const fmt = (sec) => {
+  const s = Math.max(0, sec);
+  const m = Math.floor(s / 60);
+  const r = s - m * 60;
+  return `${String(m).padStart(2, "0")}:${r.toFixed(2).padStart(5, "0")}`;
+};
+const total = () => state.meta ? state.meta.frames : 0;
+const lastFrame = () => Math.max(0, total() - 1);
+const fps = () => state.meta ? state.meta.fps : 30;
+const previewH = () => state.meta ? Math.round(state.meta.height * state.quality) : 0;
+const key = (f) => `${state.version}:${state.quality}:${f}`;
+
+/* ---------- frames ---------- */
+function fetchFrame(f) {
+  const k = key(f);
+  if (state.blobs.has(k)) return Promise.resolve(state.blobs.get(k));
+  if (state.inflight.has(k)) return state.inflight.get(k);
+  const t = performance.now();
+  const p = fetch(`/api/frame?f=${f}&h=${previewH()}&v=${state.version}`)
+    .then((r) => {
+      if (!r.ok) throw new Error(`frame ${f}: HTTP ${r.status}`);
+      const ms = parseFloat(r.headers.get("X-Render-Ms") || "0");
+      state.renderMs.push(ms || performance.now() - t);
+      if (state.renderMs.length > 30) state.renderMs.shift();
+      return r.blob();
+    })
+    .then((b) => { state.blobs.set(k, b); return b; })
+    .finally(() => state.inflight.delete(k));
+  state.inflight.set(k, p);
+  return p;
+}
+
+function prefetch(from) {
+  for (let i = 1; i <= PREFETCH && state.inflight.size < MAX_INFLIGHT; i++) {
+    let f = from + i;
+    if (f > lastFrame()) { if (!state.loop) break; f -= total(); }
+    if (!state.blobs.has(key(f))) fetchFrame(f).catch(() => {});
+  }
+}
+
+async function draw(f) {
+  const seq = ++state.drawSeq;
+  try {
+    const blob = await fetchFrame(f);
+    const bmp = await createImageBitmap(blob);
+    if (seq !== state.drawSeq) { bmp.close(); return; }
+    ctx2d.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close();
+    state.lastDrawn = f;
+  } catch (e) {
+    console.warn(e);
+  }
+}
+
+/* ---------- layout ---------- */
+function fitStage() {
+  if (!state.meta) return;
+  const stage = $("stage");
+  const pad = 48;
+  const aw = stage.clientWidth - pad, ah = stage.clientHeight - pad;
+  const ar = state.meta.width / state.meta.height;
+  let w = aw, h = aw / ar;
+  if (h > ah) { h = ah; w = ah * ar; }
+  const wrap = $("frameWrap");
+  wrap.style.width = `${Math.floor(w)}px`;
+  wrap.style.height = `${Math.floor(h)}px`;
+  layoutSafe();
+}
+
+function sizeCanvas() {
+  if (!state.meta) return;
+  canvas.width = Math.round(state.meta.width * state.quality);
+  canvas.height = previewH();
+}
+
+function layoutSafe() {
+  if (!state.meta) return;
+  const vertical = Math.abs(state.meta.width / state.meta.height - 9 / 16) < 0.02;
+  $("safeBtn").hidden = !vertical;
+  $("safe").classList.toggle("on", state.safe && vertical);
+  // Rough area clear of TikTok / Reels / Shorts buttons and captions, as fractions of 1080x1920.
+  const z = $("safeZone").style;
+  z.left = `${(60 / 1080) * 100}%`;
+  z.right = `${(140 / 1080) * 100}%`;
+  z.top = `${(130 / 1920) * 100}%`;
+  z.bottom = `${(370 / 1920) * 100}%`;
+}
+
+function buildTicks() {
+  const el = $("ticks");
+  el.innerHTML = "";
+  if (!state.meta) return;
+  const dur = total() / fps();
+  const step = dur > 60 ? 10 : dur > 20 ? 5 : 1;
+  for (let s = 0; s <= dur + 1e-6; s += step) {
+    const x = (s * fps()) / Math.max(1, lastFrame()) * 100;
+    if (x > 100.01) break;
+    const i = document.createElement("i"); i.style.left = `${x}%`; el.appendChild(i);
+    const b = document.createElement("b"); b.style.left = `${x}%`; b.textContent = `${s}s`; el.appendChild(b);
+  }
+}
+
+/* ---------- UI updates ---------- */
+function updateTransport() {
+  const f = state.frame;
+  const pct = lastFrame() ? (f / lastFrame()) * 100 : 0;
+  $("fill").style.width = `${pct}%`;
+  $("head").style.left = `${pct}%`;
+  $("time").innerHTML = `${fmt(f / fps())} <span class="dim">/ ${fmt(total() / fps())}</span>`;
+  $("frameNo").innerHTML = `<span class="dim">frame</span> ${f} <span class="dim">/ ${lastFrame()}</span>`;
+  $("stillBtn").href = `/api/still?f=${f}`;
+  const avg = state.renderMs.length ? state.renderMs.reduce((a, b) => a + b, 0) / state.renderMs.length : 0;
+  $("perf").textContent = state.playing && state.shownFps ? `${state.shownFps.toFixed(0)} fps · ${avg.toFixed(0)} ms/frame` : avg ? `${avg.toFixed(0)} ms/frame` : "";
+}
+
+function setPlayIcon() {
+  $("playIcon").innerHTML = state.playing ? '<path d="M6 4.5h4v15H6zm8 0h4v15h-4z"/>' : '<path d="M7 4.5v15L19.5 12z"/>';
+  $("play").setAttribute("aria-label", state.playing ? "Pause" : "Play");
+}
+
+function setStatus(kind, text) {
+  $("status").className = `status ${kind}`;
+  $("statusText").textContent = text;
+}
+
+function applyMeta(m) {
+  const first = !state.meta;
+  const dimsChanged = !state.meta || state.meta.width !== m.width || state.meta.height !== m.height;
+  state.meta = m;
+  state.version = m.version;
+  state.blobs.clear();
+  state.frame = Math.min(state.frame, lastFrame());
+  $("scene").textContent = m.scene;
+  document.title = `${m.scene} · gymia-render studio`;
+  $("chips").innerHTML = [
+    `${m.width}×${m.height}`, `${+m.fps.toFixed(3)} fps`, `${(m.frames / m.fps).toFixed(2)} s`, `${m.frames} frames`,
+  ].map((c) => `<span class="chip tabular">${c}</span>`).join("");
+  $("info").innerHTML = `
+    <dt>File</dt><dd>${escapeHtml(m.path)}</dd>
+    <dt>Type</dt><dd>${m.kind === "script" ? "Script (re-runs on save)" : "Spec JSON"}</dd>
+    <dt>Audio</dt><dd>${m.audioTracks ? `${m.audioTracks} track${m.audioTracks > 1 ? "s" : ""} (in the MP4, not the preview)` : "None"}</dd>
+    <dt>Loaded</dt><dd>${new Date().toLocaleTimeString()} in ${Math.round(m.loadMs)} ms</dd>`;
+  $("frameWrap").hidden = false;
+  $("empty").hidden = true;
+  $("renderBtn").disabled = !!(state.job && state.job.running);
+  if (dimsChanged) { sizeCanvas(); fitStage(); }
+  buildTicks();
+  updateTransport();
+  updateRenderUi();
+  draw(state.frame);
+  if (!first) flashStatus();
+}
+
+let flashTimer = 0;
+function flashStatus() {
+  setStatus("busy", "Reloaded");
+  clearTimeout(flashTimer);
+  flashTimer = setTimeout(showLive, 900);
+}
+function showLive() { if (state.meta && !state.meta.error) setStatus("live", "Live"); }
+
+function showError(msg) {
+  $("errorBox").classList.toggle("on", !!msg);
+  $("errorText").textContent = msg || "";
+  if (msg) setStatus("error", "Error");
+  else if (state.meta) showLive();
+  if (msg && !state.meta) $("empty").textContent = "The scene did not load.";
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+
+/* ---------- playback ---------- */
+function seek(f) {
+  state.frame = Math.max(0, Math.min(lastFrame(), Math.round(f)));
+  if (!state.playing) history.replaceState(null, "", `#f=${state.frame}`);
+  if (state.playing) state.clock = { t0: performance.now(), f0: state.frame };
+  updateTransport();
+  draw(state.frame);
+}
+
+function play() {
+  if (!state.meta) return;
+  if (state.frame >= lastFrame()) state.frame = 0;
+  state.playing = true;
+  state.clock = { t0: performance.now(), f0: state.frame };
+  state.fpsWindow = [];
+  setPlayIcon();
+  requestAnimationFrame(tick);
+}
+
+function pause() {
+  state.playing = false;
+  setPlayIcon();
+  updateTransport();
+  history.replaceState(null, "", `#f=${state.frame}`);
+}
+
+function tick(now) {
+  if (!state.playing) return;
+  let due = state.clock.f0 + Math.floor(((now - state.clock.t0) / 1000) * fps());
+  if (due > lastFrame()) {
+    if (state.loop) { state.clock = { t0: now, f0: 0 }; due = 0; }
+    else { state.frame = lastFrame(); draw(state.frame); pause(); return; }
+  }
+  if (due !== state.frame) {
+    if (state.blobs.has(key(due))) {
+      state.frame = due;
+      draw(due);
+      state.fpsWindow.push(now);
+      while (state.fpsWindow.length && now - state.fpsWindow[0] > 1000) state.fpsWindow.shift();
+      state.shownFps = state.fpsWindow.length;
+      updateTransport();
+    } else {
+      // Not rendered yet: hold the clock on the current frame (buffering) instead of skipping.
+      state.clock = { t0: now, f0: state.frame };
+      fetchFrame(state.frame + 1 > lastFrame() ? 0 : state.frame + 1).catch(() => {});
+    }
+  }
+  prefetch(state.frame);
+  requestAnimationFrame(tick);
+}
+
+/* ---------- scrubbing ---------- */
+const scrub = $("scrub");
+function frameAt(clientX) {
+  const r = scrub.getBoundingClientRect();
+  return Math.round(Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * lastFrame());
+}
+let dragging = false;
+scrub.addEventListener("pointerdown", (e) => { dragging = true; scrub.setPointerCapture(e.pointerId); seek(frameAt(e.clientX)); });
+scrub.addEventListener("pointermove", (e) => {
+  const f = frameAt(e.clientX);
+  const r = scrub.getBoundingClientRect();
+  const tip = $("tip");
+  tip.style.left = `${Math.max(30, Math.min(r.width - 30, e.clientX - r.left))}px`;
+  tip.textContent = `${fmt(f / fps())} · ${f}`;
+  if (dragging) seek(f);
+});
+scrub.addEventListener("pointerup", () => { dragging = false; });
+
+/* ---------- controls ---------- */
+$("play").onclick = () => (state.playing ? pause() : play());
+$("prev").onclick = () => { pause(); seek(state.frame - 1); };
+$("next").onclick = () => { pause(); seek(state.frame + 1); };
+$("toStart").onclick = () => seek(0);
+$("toEnd").onclick = () => { pause(); seek(lastFrame()); };
+$("loop").onclick = () => toggleLoop();
+$("safeBtn").onclick = () => toggleSafe();
+$("quality").onchange = (e) => {
+  state.quality = parseFloat(e.target.value);
+  state.blobs.clear();
+  sizeCanvas();
+  draw(state.frame);
+};
+function toggleLoop() {
+  state.loop = !state.loop;
+  $("loop").classList.toggle("toggled", state.loop);
+  $("loop").setAttribute("aria-pressed", String(state.loop));
+}
+function toggleSafe() {
+  state.safe = !state.safe;
+  $("safeBtn").classList.toggle("toggled", state.safe);
+  $("safeBtn").setAttribute("aria-pressed", String(state.safe));
+  layoutSafe();
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.target.closest("input, select, textarea, video")) return;
+  const sec = Math.round(fps());
+  switch (e.key) {
+    case " ": e.preventDefault(); state.playing ? pause() : play(); break;
+    case "ArrowLeft": e.preventDefault(); pause(); seek(state.frame - (e.shiftKey ? sec : 1)); break;
+    case "ArrowRight": e.preventDefault(); pause(); seek(state.frame + (e.shiftKey ? sec : 1)); break;
+    case "Home": e.preventDefault(); seek(0); break;
+    case "End": e.preventDefault(); pause(); seek(lastFrame()); break;
+    case "l": case "L": toggleLoop(); break;
+    case "s": case "S": if (!$("safeBtn").hidden) toggleSafe(); break;
+  }
+});
+window.addEventListener("resize", fitStage);
+
+/* ---------- render ---------- */
+$("renderBtn").onclick = async () => {
+  $("renderBtn").disabled = true;
+  try {
+    const r = await fetch("/api/render", { method: "POST" });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    state.job = j;
+    updateRenderUi();
+    pollRender();
+  } catch (e) {
+    $("renderNote").className = "note err";
+    $("renderNote").textContent = e.message;
+    $("renderBtn").disabled = false;
+  }
+};
+
+let shownSeq = 0;
+async function pollRender() {
+  try {
+    const r = await fetch("/api/render");
+    state.job = await r.json();
+    updateRenderUi();
+  } catch { /* studio stopped */ }
+  if (state.job && state.job.running) setTimeout(pollRender, 300);
+}
+
+function updateRenderUi() {
+  const j = state.job;
+  const note = $("renderNote");
+  const btn = $("renderBtn");
+  if (!j || (!j.running && !j.out && !j.error)) {
+    btn.disabled = !state.meta;
+    btn.textContent = "Render MP4";
+    return;
+  }
+  $("progress").classList.toggle("on", j.running);
+  if (j.running) {
+    const pct = j.total ? (j.done / j.total) * 100 : 0;
+    $("progressBar").style.width = `${pct}%`;
+    btn.disabled = true;
+    btn.textContent = `Rendering… ${Math.round(pct)}%`;
+    note.className = "note tabular";
+    note.textContent = `${j.done} / ${j.total} frames · ${j.secs.toFixed(1)} s`;
+    return;
+  }
+  btn.disabled = !state.meta;
+  btn.textContent = "Render again";
+  if (j.error) {
+    note.className = "note err";
+    note.textContent = j.error;
+    $("result").classList.remove("on");
+    return;
+  }
+  const stale = state.meta && j.version !== state.meta.version;
+  note.className = stale ? "note warn" : "note";
+  note.textContent = stale
+    ? `Rendered in ${j.secs.toFixed(1)} s. The scene has changed since, so render again for the latest version.`
+    : `Rendered ${j.total} frames in ${j.secs.toFixed(1)} s.`;
+  $("result").classList.add("on");
+  $("outPath").textContent = j.out || "";
+  if (shownSeq !== j.seq) {
+    shownSeq = j.seq;
+    $("video").src = `/api/output?t=${Date.now()}`;
+  }
+}
+
+/* ---------- live reload ---------- */
+async function poll() {
+  try {
+    const r = await fetch("/api/meta");
+    const m = await r.json();
+    if (m.version && m.version !== state.version) applyMeta(m);
+    else if (state.meta) state.meta.error = m.error;
+    showError(m.error);
+    if (!m.error && state.meta && $("status").classList.contains("error")) showLive();
+  } catch {
+    setStatus("error", "Studio stopped");
+  }
+  setTimeout(poll, 400);
+}
+
+(async function init() {
+  try {
+    const r = await fetch("/api/render");
+    state.job = await r.json();
+    if (state.job.out) shownSeq = 0;
+  } catch { /* ignore */ }
+  setPlayIcon();
+  // Deep link: #f=120 opens at frame 120.
+  const linked = /(?:^#|&)f=(\d+)/.exec(location.hash);
+  if (linked) state.frame = parseInt(linked[1], 10);
+  await poll();
+  showLive();
+  updateRenderUi();
+})();
+</script>
+</body>
+</html>

@@ -3,6 +3,7 @@
 //!   gymia-render <spec.json> -o out.mp4 [--fonts DIR] [--threads N] [--no-audio]
 //!   gymia-render <spec.json> --still 120 -o frame.png
 //!   gymia-render <spec.json> --stills 0,30,60 -o dir/   (writes dir/f000030.png ...)
+//!   gymia-render studio <scene.json | scene.mjs> [--port N] [--no-open]
 //!
 //! Frames are rendered in parallel (rayon) in ordered chunks and piped as raw
 //! I420 (converted in the workers) into ffmpeg, which also mixes every audio track (offset, gain, envelope).
@@ -14,6 +15,7 @@ mod prefix;
 mod raster;
 mod render;
 mod spec;
+mod studio;
 mod text;
 mod video;
 mod yuv;
@@ -36,11 +38,14 @@ struct Args {
     raw: bool,
     raw_yuv: bool,
     ffmpeg: String,
+    /// Print `progress <done> <total>` lines to stderr while encoding (used by the studio).
+    progress: bool,
+    assets_dir: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Args> {
     let mut it = std::env::args().skip(1);
-    let mut a = Args { spec: PathBuf::new(), out: PathBuf::from("out.mp4"), fonts: None, threads: None, stills: None, audio: true, bench: false, raw: false, raw_yuv: false, ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()) };
+    let mut a = Args { spec: PathBuf::new(), out: PathBuf::from("out.mp4"), fonts: None, threads: None, stills: None, audio: true, bench: false, raw: false, raw_yuv: false, ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()), progress: false, assets_dir: None };
     let mut have_spec = false;
     while let Some(x) = it.next() {
         match x.as_str() {
@@ -58,8 +63,11 @@ fn parse_args() -> Result<Args> {
                 a.raw_yuv = true;
             }
             "--ffmpeg" => a.ffmpeg = it.next().context("--ffmpeg PATH")?,
+            "--progress" => a.progress = true,
+            "--assets-dir" => a.assets_dir = Some(it.next().context("--assets-dir needs a dir")?.into()),
             "-h" | "--help" => {
-                println!("usage: gymia-render <spec.json> -o out.mp4 [--fonts DIR] [--threads N] [--still N | --stills a,b] [--no-audio] [--raw | --raw-yuv]");
+                println!("usage: gymia-render <spec.json> -o out.mp4 [--fonts DIR] [--assets-dir DIR] [--threads N] [--still N | --stills a,b] [--no-audio] [--raw | --raw-yuv]");
+                println!("       gymia-render studio <scene.json | scene.mjs> [--port N] [--no-open] [--fonts DIR] [--cmd \"node build.mjs\"]");
                 std::process::exit(0);
             }
             s if !have_spec => {
@@ -75,7 +83,7 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
-fn default_fonts_dir() -> PathBuf {
+pub(crate) fn default_fonts_dir() -> PathBuf {
     if let Ok(p) = std::env::var("GYMIA_RENDER_FONTS") {
         return p.into();
     }
@@ -101,6 +109,9 @@ fn envelope_expr(env: &[[f64; 2]]) -> String {
 }
 
 fn main() -> Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("studio") {
+        return studio::run(std::env::args().skip(2).collect());
+    }
     let args = parse_args()?;
     let t0 = Instant::now();
     if let Some(n) = args.threads {
@@ -108,7 +119,12 @@ fn main() -> Result<()> {
     }
     let raw = std::fs::read(&args.spec).with_context(|| format!("read {}", args.spec.display()))?;
     let spec: spec::Spec = serde_json::from_slice(&raw).context("parse spec")?;
-    let base = spec.assets_dir.clone().map(PathBuf::from).unwrap_or_else(|| args.spec.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
+    let base = spec
+        .assets_dir
+        .clone()
+        .map(PathBuf::from)
+        .or_else(|| args.assets_dir.clone())
+        .unwrap_or_else(|| args.spec.parent().unwrap_or(std::path::Path::new(".")).to_path_buf());
     raster::set_assets_dir(base);
     text::load(&args.fonts.clone().unwrap_or_else(default_fonts_dir))?;
     // GR_NOPREFIX=1 disables shared leading layers (A/B checks).
@@ -258,6 +274,9 @@ fn main() -> Result<()> {
             break;
         }
         start = end;
+        if args.progress {
+            eprintln!("progress {start} {n}");
+        }
     }
     drop(tx);
     writer.join().unwrap().context("pipe to ffmpeg")?;

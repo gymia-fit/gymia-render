@@ -10,7 +10,7 @@ use resvg::tiny_skia::{IntSize, Pixmap};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::process::{Command, Stdio};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct Key {
@@ -33,7 +33,12 @@ pub struct Clips {
     fps: f64,
 }
 
-static CLIPS: OnceLock<Clips> = OnceLock::new();
+/// Clip plan for the current spec. Replaced by `plan` (the studio re-plans on reload).
+static CLIPS: RwLock<Option<Arc<Clips>>> = RwLock::new(None);
+
+fn clips() -> Option<Arc<Clips>> {
+    CLIPS.read().unwrap().clone()
+}
 
 pub fn key(v: &Video) -> Key {
     Key { src: v.src.clone(), w: v.w.round().max(1.0) as u32, h: v.h.round().max(1.0) as u32, fit: v.fit.clone() }
@@ -90,7 +95,7 @@ pub fn plan(spec: &Spec) -> Result<()> {
             p.last = fi;
         }
     }
-    CLIPS.set(Clips { durations, plans, frames: RwLock::new(HashMap::new()), fps: spec.fps }).ok();
+    *CLIPS.write().unwrap() = Some(Arc::new(Clips { durations, plans, frames: RwLock::new(HashMap::new()), fps: spec.fps }));
     Ok(())
 }
 
@@ -156,7 +161,7 @@ fn decode(k: &Key, needed: &BTreeSet<usize>, fps: f64) -> Result<HashMap<usize, 
 
 /// Make sure every clip used by frames [a, b) is decoded; drop clips finished before `a`.
 pub fn prepare(a: usize, b: usize) -> Result<()> {
-    let Some(c) = CLIPS.get() else { return Ok(()) };
+    let Some(c) = clips() else { return Ok(()) };
     c.frames.write().unwrap().retain(|k, _| c.plans.get(k).map(|p| p.last >= a).unwrap_or(false));
     let todo: Vec<&Key> = {
         let have = c.frames.read().unwrap();
@@ -174,8 +179,9 @@ pub fn prepare(a: usize, b: usize) -> Result<()> {
 }
 
 pub fn frame(v: &Video) -> Option<Arc<Pixmap>> {
-    let c = CLIPS.get()?;
+    let c = clips()?;
     let dur = *c.durations.get(&v.src)?;
     let idx = frame_index(v.time, v.looped, dur, c.fps);
-    c.frames.read().unwrap().get(&key(v))?.get(&idx).cloned()
+    let clip = c.frames.read().unwrap().get(&key(v))?.clone();
+    clip.get(&idx).cloned()
 }

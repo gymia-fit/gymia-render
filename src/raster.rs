@@ -184,14 +184,24 @@ pub struct Caches {
 }
 
 static CACHES: OnceLock<Caches> = OnceLock::new();
-static ASSETS: OnceLock<PathBuf> = OnceLock::new();
+/// Base dir for relative asset paths. Replaced when the studio reloads a scene.
+static ASSETS: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 pub fn caches() -> &'static Caches {
     CACHES.get_or_init(Caches::default)
 }
 
 pub fn set_assets_dir(p: PathBuf) {
-    ASSETS.set(p).ok();
+    *ASSETS.write().unwrap() = Some(p);
+}
+
+/// Drop every decoded image, SVG and shadow (assets may have changed on disk).
+pub fn clear_caches() {
+    let c = caches();
+    c.images.write().unwrap().clear();
+    c.shadows.write().unwrap().clear();
+    c.svgs.write().unwrap().clear();
+    c.trees.write().unwrap().clear();
 }
 
 pub fn resolve(src: &str) -> PathBuf {
@@ -199,7 +209,7 @@ pub fn resolve(src: &str) -> PathBuf {
     if p.is_absolute() {
         return p.to_path_buf();
     }
-    ASSETS.get().map(|a| a.join(p)).unwrap_or_else(|| p.to_path_buf())
+    ASSETS.read().unwrap().as_ref().map(|a| a.join(p)).unwrap_or_else(|| p.to_path_buf())
 }
 
 fn load_image(path: &FsPath) -> Result<Pixmap> {

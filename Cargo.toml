@@ -21,6 +21,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 fast_image_resize = "5"
 mimalloc = "0.1.52"
 base64 = "0.23.1"
+tiny_http = "0.12"
 
 [profile.release]
 opt-level = 3

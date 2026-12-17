@@ -1,4 +1,5 @@
-// Builds examples/title-card.json: a 3 s, 1080x1920 title card.
+// A 3 s, 1080x1920 title card.
+//   gymia-render studio examples/title-card.mjs      live preview, reloads on save
 //   node examples/title-card.mjs && gymia-render examples/title-card.json -o title-card.mp4
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -57,6 +58,11 @@ function frame(ms) {
 
 const frames = Array.from({ length: Math.ceil((TOTAL_MS / 1000) * FPS) }, (_, f) => frame((f / FPS) * 1000));
 const spec = { width: W, height: H, fps: FPS, background: "#000", frames };
-const out = fileURLToPath(new URL("./title-card.json", import.meta.url));
-writeFileSync(out, JSON.stringify(spec));
-console.log(`wrote ${out} (${frames.length} frames)`);
+if (process.env.GYMIA_RENDER_STUDIO) {
+  // The studio reads the spec from stdout.
+  process.stdout.write(JSON.stringify(spec));
+} else {
+  const out = fileURLToPath(new URL("./title-card.json", import.meta.url));
+  writeFileSync(out, JSON.stringify(spec));
+  console.log(`wrote ${out} (${frames.length} frames)`);
+}
