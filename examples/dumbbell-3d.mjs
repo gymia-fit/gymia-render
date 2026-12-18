@@ -87,16 +87,6 @@ function ring(ms) {
   };
 }
 
-function floorShadow(ms, cam) {
-  const lift = cam.pan[1];
-  const w = mix(760, 520, clamp(lift * 4 + 0.2)) * mix(1, 0.6, at(ms, PUSH_MS, 600)) * (ms < PULL_MS ? 1 : mix(0.6, 0.85, at(ms, PULL_MS, 900)));
-  return {
-    t: "rect", x: W / 2 - w / 2, y: 1360, w, h: 90, r: 45,
-    opacity: clamp(at(ms, 200, 800)) * 0.85,
-    fill: { kind: "radial", rel: true, cx: 0.5, cy: 0.5, r: 0.5, stops: [[0, "#000000cc"], [1, "#00000000"]] },
-  };
-}
-
 function caption(ms) {
   const inP = at(ms, 1250, 500), subP = at(ms, 1550, 500);
   const out = 1 - at(ms, PUSH_MS - 200, 300);
@@ -170,14 +160,16 @@ function frame(ms) {
   return [
     background,
     glow(ms),
-    floorShadow(ms, cam),
     ring(ms),
     {
       t: "group", tx: sh.tx, ty: sh.ty,
       children: [{
         t: "model", src: "3d/dumbbell.glb", x: 0, y: 360, w: W, h: 1080,
         rotX: cam.rotX, rotY: cam.rotY, zoom: cam.zoom, pan: cam.pan,
-        rim: ACCENT, rimStrength: 0.6,
+        // Lit like Blender: built-in studio HDRI + a key sun with soft shadows,
+        // and a shadow-catcher floor so the shadow lands on the 2D background.
+        floor: { y: 0.8, opacity: 0.85 },
+        rim: ACCENT, rimStrength: 0.35,
         parts: headParts(ms),
       }],
     },

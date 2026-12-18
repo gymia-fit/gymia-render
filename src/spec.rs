@@ -183,8 +183,9 @@ pub enum Node {
     Use { id: String },
 }
 
-/// A 3D model (`.glb`) drawn into the box `x, y, w, h`. Rotations are degrees,
-/// applied as X · Y · Z (spin with `rotY`, tilt with `rotX`). glTF is Y-up.
+/// A 3D model (`.glb` / `.gltf`) drawn into the box `x, y, w, h`, lit like
+/// Blender's EEVEE. Rotations are degrees, applied as X · Y · Z (spin with `rotY`,
+/// tilt with `rotX`). glTF is Y-up.
 #[derive(Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Model {
@@ -212,20 +213,45 @@ pub struct Model {
     /// Vertical field of view, degrees.
     #[serde(default = "fov")]
     pub fov: f32,
-    /// Direction toward the key light in view space (x right, y up, z toward camera).
+    /// Lights. Omitted: one key sun from `light` with strength `key`.
+    #[serde(default)]
+    pub lights: Option<Vec<Light>>,
+    /// Direction toward the default key sun, view space (x right, y up, z toward camera).
     #[serde(default)]
     pub light: Option<[f32; 3]>,
-    /// Key light intensity.
+    /// Default key sun strength (irradiance, like a Blender sun's Strength).
     #[serde(default = "key")]
     pub key: f32,
-    /// Fill (sky/ground) intensity.
-    #[serde(default = "ambient")]
+    /// World lighting: `"studio"` (built in), `"#rrggbb"` (plain colour) or an
+    /// equirectangular `.hdr` path (Blender's mapping).
+    #[serde(default)]
+    pub env: Option<String>,
+    /// World strength.
+    #[serde(default = "onef")]
     pub ambient: f32,
-    /// Rim light colour (edges facing away from the camera).
+    /// Turn the world around the vertical axis, degrees.
+    #[serde(default)]
+    pub env_rot: f32,
+    #[serde(default = "yes")]
+    pub shadows: bool,
+    /// Ambient occlusion strength (0 = off).
+    #[serde(default = "onef")]
+    pub ao: f32,
+    /// Ambient occlusion distance, in bounding-sphere radii.
+    #[serde(default = "ao_distance")]
+    pub ao_distance: f32,
+    /// Shadow-catcher floor under the model: only its shadow and contact AO are drawn.
+    #[serde(default)]
+    pub floor: Option<Floor>,
+    /// View transform: "agx" (Blender's default), "filmic" or "standard".
+    #[serde(default = "agx")]
+    pub view: String,
+    /// Optional stylised rim light colour (edges facing away from the camera).
     #[serde(default)]
     pub rim: Option<String>,
     #[serde(default = "rim_strength")]
     pub rim_strength: f32,
+    /// Linear multiplier before the view transform (2 = +1 stop).
     #[serde(default = "onef")]
     pub exposure: f32,
     /// Supersampling factor for anti-aliasing (1-4).
@@ -241,10 +267,13 @@ fn fov() -> f32 {
     30.0
 }
 fn key() -> f32 {
-    2.6
+    2.0
 }
-fn ambient() -> f32 {
-    0.9
+fn ao_distance() -> f32 {
+    0.25
+}
+fn agx() -> String {
+    "agx".into()
 }
 fn rim_strength() -> f32 {
     0.5
@@ -253,8 +282,43 @@ fn aa() -> u32 {
     2
 }
 
+/// A light, in view space. `kind: "sun"` (default) shines from `dir` with soft
+/// shadows set by `angle` (degrees, like a Blender sun); `kind: "point"` sits at
+/// `pos` (bounding-sphere radii from the model's centre), without shadows.
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Light {
+    pub kind: String,
+    pub dir: Option<[f32; 3]>,
+    pub pos: Option<[f32; 3]>,
+    pub color: Option<String>,
+    pub strength: f32,
+    pub angle: f32,
+    pub shadow: bool,
+}
+impl Default for Light {
+    fn default() -> Self {
+        Light { kind: "sun".into(), dir: None, pos: None, color: None, strength: 2.0, angle: 8.0, shadow: true }
+    }
+}
+
+/// Shadow-catcher floor: a horizontal plane `y` bounding-sphere radii below the
+/// model's centre that shows only shadows, faded out at `size` radii.
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Floor {
+    pub y: f32,
+    pub opacity: f32,
+    pub size: f32,
+}
+impl Default for Floor {
+    fn default() -> Self {
+        Floor { y: 1.0, opacity: 0.75, size: 3.0 }
+    }
+}
+
 /// Override for one part of a model: move it (model units, before the model's
-/// rotation), rotate it about its own centre, recolour it or hide it.
+/// rotation), rotate it about its own centre, change its material or hide it.
 #[derive(Deserialize, Clone, PartialEq, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PartFx {
@@ -262,6 +326,8 @@ pub struct PartFx {
     pub rot: [f32; 3],
     pub color: Option<String>,
     pub emissive: Option<String>,
+    pub roughness: Option<f32>,
+    pub metallic: Option<f32>,
     pub hidden: bool,
 }
 

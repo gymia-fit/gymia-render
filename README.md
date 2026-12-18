@@ -130,20 +130,33 @@ through an offscreen layer, as in CSS.
 
 ## 3D models
 
-A `model` node draws a glTF 2.0 file with a built-in software rasterizer: no GPU,
-no browser, same speed on a laptop and a CI runner. It shades with the file's PBR
-colour, metallic and roughness (textures are ignored), a key light, sky fill, a
-coloured rim light and a soft studio reflection for metals, then supersamples for
-smooth edges.
+A `model` node draws a glTF 2.0 file (`.glb` / `.gltf`), lit the way Blender's
+EEVEE lights a scene, on the CPU, then composited like any image:
+
+- **Principled-style materials** from the file's PBR factors: Lambert diffuse,
+  GGX specular with Smith visibility, Fresnel and multiscatter energy
+  compensation. (Textures are ignored for now.)
+- **World lighting from an HDRI**: the built-in `"studio"` (softboxes and a
+  strip light), a plain `"#rrggbb"`, or any equirectangular `.hdr` in Blender's
+  mapping, so a Poly Haven HDRI lights the model as it would in Blender.
+- **Lights**: suns with soft shadows from their angle (like a Blender sun), and point lights.
+- **Ambient occlusion**, a **shadow-catcher floor** that drops only the shadow
+  onto whatever 2D background sits behind, and Blender's **AgX** view transform.
 
 ```json
 { "t": "model", "src": "3d/dumbbell.glb", "x": 0, "y": 360, "w": 1080, "h": 1080,
-  "rotX": 20, "rotY": -35, "zoom": 0.9, "rim": "#8b6cff",
+  "rotX": 20, "rotY": -35, "zoom": 0.9,
+  "env": "studio", "lights": [{ "dir": [-0.45, 0.75, 0.5], "strength": 2, "angle": 8 }],
+  "floor": { "y": 0.8 },
   "parts": { "head_l": { "offset": [-1.2, 0, 0], "rot": [180, 0, 0] } } }
 ```
 
 Animate it the same way as everything else: change `rotY`, `zoom`, `pan` or a
 part's `offset` per frame. Every named glTF node is a part.
+
+To check the shading against Blender, `gymia-render studio-env studio.hdr` writes
+the built-in world as a `.hdr`. Lit with it, the same model, camera and sun
+render within about 10% per region of a Cycles path-traced reference.
 
 [`examples/dumbbell-3d.mjs`](examples/dumbbell-3d.mjs) is a 6.5 s reel built this way.
 Its model, [`examples/3d/dumbbell.sculta`](examples/3d/dumbbell.sculta), is 14 lines
@@ -183,7 +196,8 @@ individual fast paths.
 ## Roadmap
 
 - TypeScript SDK with keyframes and easing helpers
-- Textures and shadows for 3D models
+- Textures for 3D models
+- GPU backend (wgpu) for 3D, with the CPU path as fallback
 
 ## License
 

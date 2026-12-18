@@ -11,6 +11,7 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod ibl;
 mod model;
 mod prefix;
 mod raster;
@@ -133,6 +134,13 @@ fn envelope_expr(env: &[[f64; 2]]) -> String {
 fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("studio") {
         return studio::run(std::env::args().skip(2).collect());
+    }
+    if std::env::args().nth(1).as_deref() == Some("studio-env") {
+        // Export the built-in "studio" world as a .hdr (e.g. to light Blender the same way).
+        let out = std::env::args().nth(2).unwrap_or_else(|| "studio.hdr".into());
+        ibl::write_studio_hdr(std::path::Path::new(&out))?;
+        println!("wrote {out}");
+        return Ok(());
     }
     let args = parse_args()?;
     let t0 = Instant::now();

@@ -46,8 +46,12 @@ export interface TextNode extends Fx {
 }
 export interface VideoNode extends Fx { t: "video"; src: string; x?: number; y?: number; w: number; h: number; time: number; loop?: boolean; fit?: "contain" | "cover" | "fill"; margin?: Quad }
 /** Per-part override, keyed by glTF node / mesh name. `offset` is in model units, `rot` in degrees about the part's centre. */
-export interface PartFx { offset?: [number, number, number]; rot?: [number, number, number]; color?: string; emissive?: string; hidden?: boolean }
-/** A 3D model (.glb / .gltf) drawn into `x, y, w, h`. Rotations in degrees, applied X · Y · Z. */
+export interface PartFx { offset?: [number, number, number]; rot?: [number, number, number]; color?: string; emissive?: string; roughness?: number; metallic?: number; hidden?: boolean }
+/** A light in view space (x right, y up, z toward the camera). Sun: `dir` toward the light, soft shadows from `angle` (degrees). Point: `pos` in bounding-sphere radii from the model's centre, no shadows. */
+export interface Light { kind?: "sun" | "point"; dir?: [number, number, number]; pos?: [number, number, number]; color?: string; strength?: number; angle?: number; shadow?: boolean }
+/** Shadow-catcher floor `y` radii below the model's centre; only shadow and contact AO are drawn. */
+export interface Floor { y?: number; opacity?: number; size?: number }
+/** A 3D model (.glb / .gltf) drawn into `x, y, w, h`, lit like Blender's EEVEE. Rotations in degrees, applied X · Y · Z. */
 export interface ModelNode extends Fx {
   t: "model"; src: string; x?: number; y?: number; w: number; h: number;
   rotX?: number; rotY?: number; rotZ?: number;
@@ -56,9 +60,24 @@ export interface ModelNode extends Fx {
   /** Shift in bounding-sphere radii (x right, y up). */
   pan?: [number, number];
   fov?: number;
-  /** Direction toward the key light, view space. */
+  /** Lights; omitted = one key sun from `light` with strength `key`. */
+  lights?: Light[];
   light?: [number, number, number];
-  key?: number; ambient?: number; rim?: string; rimStrength?: number; exposure?: number;
+  key?: number;
+  /** World: "studio" (built-in HDRI), "#rrggbb", or an equirectangular .hdr path (Blender's mapping). */
+  env?: string;
+  /** World strength. */
+  ambient?: number;
+  envRot?: number;
+  shadows?: boolean;
+  /** Ambient occlusion strength (0 = off) and distance in radii. */
+  ao?: number; aoDistance?: number;
+  floor?: Floor;
+  /** View transform: "agx" (Blender default), "filmic", "standard". */
+  view?: "agx" | "filmic" | "standard";
+  rim?: string; rimStrength?: number;
+  /** Linear multiplier before the view transform. */
+  exposure?: number;
   /** Supersampling 1-4 (default 2). */
   aa?: number;
   parts?: Record<string, PartFx>;

@@ -203,6 +203,7 @@ pub fn clear_caches() {
     c.svgs.write().unwrap().clear();
     c.trees.write().unwrap().clear();
     crate::model::clear_cache();
+    crate::ibl::clear_cache();
 }
 
 pub fn resolve(src: &str) -> PathBuf {

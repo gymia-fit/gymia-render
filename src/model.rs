@@ -1,16 +1,31 @@
-//! 3D models (`.glb` / glTF 2.0) drawn by a small software rasterizer.
+//! 3D models (`.glb` / glTF 2.0), lit and shaded the way Blender's EEVEE does it,
+//! on the CPU, then composited by tiny-skia like any image.
 //!
-//! Perspective camera fitted to the model's bounding sphere, z-buffer, per-pixel
-//! studio lighting (key light, sky/ground fill, Fresnel rim, a fake softbox
-//! environment for metal reflections), filmic tone mapping and supersampled
-//! anti-aliasing. Materials come from the glTF PBR factors (textures are ignored).
-//! Every glTF node with a mesh is a "part" that a spec can move, rotate, recolour
-//! or hide by name, so parts can be animated separately.
+//! Per frame (deferred, like EEVEE):
+//! 1. Parts are transformed into view space (model rotation, per-part offsets).
+//! 2. Shadow maps: one orthographic depth map per sun. Soft shadows come from the
+//!    sun's angular diameter (PCSS), like a Blender sun's `Angle`.
+//! 3. G-buffer: z-buffered rasterisation at `aa`x resolution (depth, normal, material).
+//! 4. Lighting per sample with a Principled-style BSDF: Lambert diffuse, GGX
+//!    specular with Smith height-correlated visibility, Schlick Fresnel (F0 0.04 =
+//!    IOR 1.5) and multiscatter energy compensation. World light from an HDRI:
+//!    spherical-harmonics irradiance for diffuse and roughness-prefiltered
+//!    reflections with the split-sum approximation for specular (EEVEE's light
+//!    probes). Screen-space ambient occlusion (EEVEE's horizon scan / AO distance),
+//!    with specular occlusion.
+//! 5. An optional shadow-catcher floor that keeps only shadow and contact AO.
+//! 6. AgX view transform (Blender's default since 4.0), box-filtered to device pixels.
+//!
+//! Materials come from the glTF PBR factors (textures are ignored). Every glTF node
+//! with a mesh is a "part" that a spec can move, rotate, recolour or hide by name.
 
+use crate::ibl::{self, Env};
 use crate::spec::{Model, PartFx};
 use anyhow::{anyhow, Context, Result};
+use rayon::prelude::*;
 use resvg::tiny_skia::{IntSize, Pixmap};
 use std::collections::HashMap;
+use std::f32::consts::PI;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -212,6 +227,7 @@ fn flat_normals(pos: &[V3], tris: &[[u32; 3]]) -> (Vec<V3>, Vec<V3>, Vec<[u32; 3
     (p, n, t)
 }
 
+
 fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 {
         c / 12.92
@@ -229,66 +245,471 @@ fn linear_to_srgb(c: f32) -> f32 {
 }
 
 /// `#rgb` / `#rrggbb` → linear RGB.
-fn hex_linear(s: &str) -> Option<V3> {
+fn hex_linear(s: &str) -> V3 {
     let c = crate::raster::parse_color(s);
-    Some([srgb_to_linear(c.red()), srgb_to_linear(c.green()), srgb_to_linear(c.blue())])
+    [srgb_to_linear(c.red()), srgb_to_linear(c.green()), srgb_to_linear(c.blue())]
 }
 
-/// Filmic curve (ACES fit by Krzysztof Narkowicz) so bright highlights roll off instead of clipping.
-fn tonemap(x: f32) -> f32 {
-    let x = x * 0.9;
-    ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0)
+fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
-/// Studio environment seen along direction `r` (view space): dark floor, bright
-/// ceiling, and two softboxes. `rough` blurs it toward its average.
-fn environment(r: V3, rough: f32) -> V3 {
-    let y = r[1];
-    let t = ((y + 0.25) / 0.85).clamp(0.0, 1.0);
-    let t = t * t * (3.0 - 2.0 * t);
-    let mut e = lerp3([0.03, 0.03, 0.035], [0.75, 0.77, 0.82], t);
-    let softbox = |cx: f32, cy: f32, w: f32, h: f32, i: f32| -> f32 { i * (-((r[0] - cx).powi(2) / w) - ((y - cy).powi(2) / h)).exp() };
-    let boxes = softbox(-0.45, 0.45, 0.03, 0.08, 3.0) + softbox(0.6, 0.15, 0.015, 0.15, 1.6);
-    e = add(e, [boxes; 3]);
-    lerp3(e, [0.32, 0.33, 0.36], (rough * 1.4).clamp(0.0, 1.0))
+// ---------------------------------------------------------------- view transforms
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum View {
+    AgX,
+    Filmic,
+    Standard,
 }
 
-struct Lights {
-    key: V3,
-    key_color: V3,
-    rim: V3,
-    rim_strength: f32,
-    ambient: f32,
+fn parse_view(s: &str) -> View {
+    match s.to_ascii_lowercase().as_str() {
+        "standard" | "none" => View::Standard,
+        "filmic" | "aces" => View::Filmic,
+        _ => View::AgX,
+    }
 }
 
-fn shade(n: V3, v: V3, m: &Material, l: &Lights) -> V3 {
-    let ndv = dot(n, v).max(1e-4);
-    let ndl = dot(n, l.key).max(0.0);
-    let rough = m.roughness.clamp(0.04, 1.0);
-    let f0 = lerp3([0.04; 3], m.base, m.metallic);
-    let fres = (1.0 - ndv).powi(5);
-    let f = add(f0, mul(sub([1.0; 3], f0), fres));
-    // Blinn-Phong with energy-ish normalisation, exponent from roughness.
-    let h = normalize(add(l.key, v));
-    let p = (2.0 / (rough.powi(4) + 1e-4) - 2.0).clamp(2.0, 4000.0);
-    let spec = dot(n, h).max(0.0).powf(p) * (p + 8.0) / (8.0 * std::f32::consts::PI) * ndl;
-    let sky = lerp3([0.16, 0.15, 0.18], [0.55, 0.58, 0.66], n[1] * 0.5 + 0.5);
-    let ambient = mul(sky, l.ambient);
-    let diffuse = mul(hadamard(m.base, add(mul(l.key_color, ndl), ambient)), 1.0 - m.metallic);
-    let refl = sub(mul(n, 2.0 * dot(n, v)), v);
-    let env = environment(refl, rough);
-    let env_weight = if m.metallic > 0.0 { 1.0 } else { 0.35 * (1.0 - rough) };
-    let specular = hadamard(f, add(mul(l.key_color, spec), mul(env, env_weight)));
-    // Narrow edge light: only surfaces nearly edge-on to the camera pick it up.
-    let rim = mul(l.rim, l.rim_strength * (1.0 - ndv).powi(5));
-    add(add(add(diffuse, specular), rim), m.emissive)
+/// Blender's AgX view transform (base look), using Benjamin Wrensch's analytical
+/// fit of its contrast curve. Linear Rec.709 in, display-encoded sRGB out.
+fn agx(c: V3) -> V3 {
+    let r = 0.842_479_06 * c[0] + 0.078_433_6 * c[1] + 0.079_223_745 * c[2];
+    let g = 0.042_328_242 * c[0] + 0.878_468_6 * c[1] + 0.079_166_13 * c[2];
+    let b = 0.042_375_655 * c[0] + 0.078_433_6 * c[1] + 0.879_142_97 * c[2];
+    const MIN_EV: f32 = -12.473_93;
+    const MAX_EV: f32 = 4.026_069;
+    let curve = |v: f32| {
+        let x = ((v.max(1e-10).log2()).clamp(MIN_EV, MAX_EV) - MIN_EV) / (MAX_EV - MIN_EV);
+        let x2 = x * x;
+        let x4 = x2 * x2;
+        15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232
+    };
+    let (r, g, b) = (curve(r), curve(g), curve(b));
+    [
+        (1.196_879 * r - 0.098_020_88 * g - 0.099_029_74 * b).clamp(0.0, 1.0),
+        (-0.052_896_85 * r + 1.151_903_1 * g - 0.098_961_18 * b).clamp(0.0, 1.0),
+        (-0.052_971_635 * r - 0.098_043_45 * g + 1.151_073_7 * b).clamp(0.0, 1.0),
+    ]
+}
+
+/// ACES filmic fit (Krzysztof Narkowicz), then sRGB encoding.
+fn filmic(c: V3) -> V3 {
+    c.map(|x| {
+        let x = x * 0.6;
+        linear_to_srgb((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14))
+    })
+}
+
+fn display(c: V3, view: View) -> V3 {
+    match view {
+        View::AgX => agx(c),
+        View::Filmic => filmic(c),
+        View::Standard => c.map(linear_to_srgb),
+    }
+}
+
+// ---------------------------------------------------------------- BSDF
+
+/// GGX / Trowbridge-Reitz normal distribution, `a` = roughness².
+fn ggx_d(nh: f32, a: f32) -> f32 {
+    let a2 = a * a;
+    let d = nh * nh * (a2 - 1.0) + 1.0;
+    a2 / (PI * d * d)
+}
+
+/// Smith height-correlated visibility term (G / (4 NoL NoV)).
+fn smith_v(nv: f32, nl: f32, a: f32) -> f32 {
+    let a2 = a * a;
+    let gv = nl * (nv * nv * (1.0 - a2) + a2).sqrt();
+    let gl = nv * (nl * nl * (1.0 - a2) + a2).sqrt();
+    0.5 / (gv + gl).max(1e-6)
+}
+
+/// Split-sum environment BRDF (Karis' analytical fit): specular albedo = F0·A + B.
+fn env_brdf(rough: f32, nv: f32) -> (f32, f32) {
+    let c0 = [-1.0, -0.0275, -0.572, 0.022];
+    let c1 = [1.0, 0.0425, 1.04, -0.04];
+    let r: [f32; 4] = std::array::from_fn(|i| rough * c0[i] + c1[i]);
+    let a004 = (r[0] * r[0]).min((-9.28 * nv).exp2()) * r[0] + r[1];
+    (a004 * -1.04 + r[2], a004 * 1.04 + r[3])
+}
+
+// ---------------------------------------------------------------- sampling helpers
+
+const DISK: [[f32; 2]; 16] = [
+    [-0.942_016_2, -0.399_062_16],
+    [0.945_586_1, -0.768_907_25],
+    [-0.094_184_1, -0.929_388_7],
+    [0.344_959_38, 0.293_877_6],
+    [-0.915_885_8, 0.457_714_32],
+    [-0.815_442_3, -0.879_124_64],
+    [-0.382_775_43, 0.276_768_45],
+    [0.974_844, 0.756_483_8],
+    [0.443_233_25, -0.975_115_5],
+    [0.537_429_8, -0.473_734_2],
+    [-0.264_969_1, -0.418_930_23],
+    [0.791_975_1, 0.190_901_88],
+    [-0.241_888_4, 0.997_065_07],
+    [-0.814_099_55, 0.914_375_9],
+    [0.199_841_26, 0.786_413_7],
+    [0.143_831_61, -0.141_007_9],
+];
+
+/// Interleaved gradient noise: a per-pixel rotation that averages out under supersampling.
+fn ign(x: f32, y: f32) -> f32 {
+    (52.982_918 * (0.067_110_56 * x + 0.005_837_15 * y).fract()).fract()
+}
+
+fn oct_encode(n: V3) -> [i16; 2] {
+    let l1 = n[0].abs() + n[1].abs() + n[2].abs();
+    let (mut x, mut y) = (n[0] / l1, n[1] / l1);
+    if n[2] < 0.0 {
+        let (ox, oy) = (x, y);
+        x = (1.0 - oy.abs()) * if ox >= 0.0 { 1.0 } else { -1.0 };
+        y = (1.0 - ox.abs()) * if oy >= 0.0 { 1.0 } else { -1.0 };
+    }
+    [(x * 32767.0).round() as i16, (y * 32767.0).round() as i16]
+}
+
+fn oct_decode(e: [i16; 2]) -> V3 {
+    let (mut x, mut y) = (e[0] as f32 / 32767.0, e[1] as f32 / 32767.0);
+    let z = 1.0 - x.abs() - y.abs();
+    if z < 0.0 {
+        let (ox, oy) = (x, y);
+        x = (1.0 - oy.abs()) * if ox >= 0.0 { 1.0 } else { -1.0 };
+        y = (1.0 - ox.abs()) * if oy >= 0.0 { 1.0 } else { -1.0 };
+    }
+    normalize([x, y, z])
+}
+
+/// Two unit vectors perpendicular to `n` and each other.
+fn basis(n: V3) -> (V3, V3) {
+    let hint = if n[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
+    let t = normalize(cross(hint, n));
+    (t, cross(n, t))
+}
+
+// ---------------------------------------------------------------- scene
+
+struct Scene {
+    pos: Vec<V3>,
+    nrm: Vec<V3>,
+    tris: Vec<[u32; 3]>,
+    tri_mat: Vec<u8>,
+    mats: Vec<Material>,
+}
+
+const EMPTY: u8 = u8::MAX;
+/// Suns beyond this many still light the model but cast no shadows.
+const MAX_SUNS: usize = 8;
+const MAX_PARTS: usize = 250;
+
+/// Orthographic depth map seen from a sun.
+struct ShadowMap {
+    l: V3,
+    u: V3,
+    v: V3,
+    u0: f32,
+    v0: f32,
+    texel: f32,
+    res: usize,
+    /// Distance toward the light (larger = nearer the sun); MIN = nothing.
+    depth: Vec<f32>,
+    max_d: f32,
+    tan_half: f32,
+}
+
+impl ShadowMap {
+    fn build(l: V3, tan_half: f32, scene: &Scene, res: usize) -> Option<ShadowMap> {
+        let (u, v) = basis(l);
+        let proj: Vec<V3> = scene.pos.iter().map(|p| [dot(*p, u), dot(*p, v), dot(*p, l)]).collect();
+        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+        for p in &proj {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]) * 1.04;
+        if !extent.is_finite() || extent <= 0.0 {
+            return None;
+        }
+        let texel = extent / res as f32;
+        let (u0, v0) = ((lo[0] + hi[0]) * 0.5 - extent * 0.5, (lo[1] + hi[1]) * 0.5 - extent * 0.5);
+        let mut depth = vec![f32::MIN; res * res];
+        let rf = res as f32;
+        for t in &scene.tris {
+            let [a, b, c] = t.map(|i| {
+                let p = proj[i as usize];
+                [(p[0] - u0) / texel, (p[1] - v0) / texel, p[2]]
+            });
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-12 {
+                continue;
+            }
+            let inv = 1.0 / area;
+            let x0 = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
+            let x1 = a[0].max(b[0]).max(c[0]).ceil().min(rf - 1.0).max(0.0) as usize;
+            let y0 = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
+            let y1 = a[1].max(b[1]).max(c[1]).ceil().min(rf - 1.0).max(0.0) as usize;
+            for py in y0..=y1 {
+                let sy = py as f32 + 0.5;
+                for px in x0..=x1 {
+                    let sx = px as f32 + 0.5;
+                    let w0 = ((c[0] - b[0]) * (sy - b[1]) - (c[1] - b[1]) * (sx - b[0])) * inv;
+                    let w1 = ((a[0] - c[0]) * (sy - c[1]) - (a[1] - c[1]) * (sx - c[0])) * inv;
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                        continue;
+                    }
+                    let d = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                    let k = py * res + px;
+                    if d > depth[k] {
+                        depth[k] = d;
+                    }
+                }
+            }
+        }
+        Some(ShadowMap { l, u, v, u0, v0, texel, res, depth, max_d: hi[2], tan_half })
+    }
+
+    fn at(&self, x: f32, y: f32) -> f32 {
+        if x < 0.0 || y < 0.0 {
+            return f32::MIN;
+        }
+        let (xi, yi) = (x as usize, y as usize);
+        if xi >= self.res || yi >= self.res {
+            return f32::MIN;
+        }
+        self.depth[yi * self.res + xi]
+    }
+
+    /// Fraction of the sun visible from `p` (normal `n`): PCSS soft shadows.
+    fn visibility(&self, p: V3, n: V3, noise: f32) -> f32 {
+        let p = add(p, mul(n, self.texel * 1.5));
+        let x = (dot(p, self.u) - self.u0) / self.texel;
+        let y = (dot(p, self.v) - self.v0) / self.texel;
+        let d = dot(p, self.l);
+        let bias = self.texel * 1.5;
+        if d >= self.max_d {
+            return 1.0;
+        }
+        let (s, c) = (noise * 2.0 * PI).sin_cos();
+        let rot = |o: [f32; 2], r: f32| (x + (o[0] * c - o[1] * s) * r, y + (o[0] * s + o[1] * c) * r);
+        // Blocker search over the widest penumbra any occluder could cast.
+        let search = ((self.max_d - d) * self.tan_half / self.texel).clamp(1.5, 48.0);
+        let (mut sum, mut n_b) = (0.0, 0);
+        for o in DISK {
+            let (sx, sy) = rot(o, search);
+            let s = self.at(sx, sy);
+            if s > d + bias {
+                sum += s;
+                n_b += 1;
+            }
+        }
+        if n_b == 0 {
+            return 1.0;
+        }
+        let blocker = sum / n_b as f32;
+        let radius = ((blocker - d) * self.tan_half / self.texel).clamp(1.0, 48.0);
+        let lit = DISK
+            .iter()
+            .filter(|o| {
+                let (sx, sy) = rot(**o, radius);
+                self.at(sx, sy) <= d + bias
+            })
+            .count();
+        lit as f32 / DISK.len() as f32
+    }
+}
+
+struct Sun {
+    l: V3,
+    e: V3,
+    tan_half: f32,
+    shadow: Option<ShadowMap>,
+}
+
+struct PointLight {
+    p: V3,
+    e: V3,
+}
+
+struct Lighting<'a> {
+    env: &'a Env,
+    env_strength: f32,
+    env_rot: (f32, f32),
+    suns: Vec<Sun>,
+    points: Vec<PointLight>,
+    rim: Option<(V3, f32)>,
+    unit: f32,
+    /// Very soft shadow from straight above: how much sky a floor point sees.
+    sky: Option<ShadowMap>,
+}
+
+impl Lighting<'_> {
+    /// Rotate a view-space direction into the environment's frame (about +Y).
+    fn env_dir(&self, d: V3) -> V3 {
+        let (s, c) = self.env_rot;
+        [d[0] * c - d[2] * s, d[1], d[0] * s + d[2] * c]
+    }
+
+    /// Sun visibility at `p` (first `MAX_SUNS` suns), computed once per output pixel.
+    fn sun_vis(&self, p: V3, n: V3, noise: f32) -> [f32; MAX_SUNS] {
+        let mut out = [1.0; MAX_SUNS];
+        for (o, sun) in out.iter_mut().zip(&self.suns) {
+            if let Some(sm) = &sun.shadow {
+                *o = sm.visibility(p, n, noise);
+            }
+        }
+        out
+    }
+
+    fn shade(&self, p: V3, n: V3, m: &Material, ao: f32, vis: &[f32; MAX_SUNS]) -> V3 {
+        let v = normalize(mul(p, -1.0));
+        let n = if dot(n, v) < 0.0 { mul(n, -1.0) } else { n };
+        let nv = dot(n, v).clamp(1e-4, 1.0);
+        let rough = m.roughness.clamp(0.02, 1.0);
+        let a = rough * rough;
+        let f0 = lerp3([0.04; 3], m.base, m.metallic);
+        let (ea, eb) = env_brdf(rough, nv);
+        let spec_albedo = add(mul(f0, ea), [eb; 3]);
+        // Multiscatter GGX: put back the energy single scattering loses on rough surfaces.
+        let energy = f0.map(|f| 1.0 + f * (1.0 / (ea + eb).max(1e-3) - 1.0));
+        let kd = mul(sub([1.0; 3], spec_albedo), 1.0 - m.metallic);
+        let diffuse_albedo = hadamard(m.base, kd);
+
+        // World: SH irradiance for diffuse, prefiltered reflection for specular.
+        let irr = mul(self.env.irradiance(self.env_dir(n)), self.env_strength / PI);
+        let r = sub(mul(n, 2.0 * dot(n, v)), v);
+        let refl = mul(self.env.specular(self.env_dir(r), rough), self.env_strength);
+        let spec_occ = ((nv + ao).powf((-16.0 * a - 1.0).exp2()) - 1.0 + ao).clamp(0.0, 1.0);
+        let mut c = add(mul(hadamard(diffuse_albedo, irr), ao), mul(hadamard(hadamard(refl, spec_albedo), energy), spec_occ));
+
+        let mut direct = |l: V3, e: V3, a_light: f32, vis: f32| {
+            let nl = dot(n, l);
+            if nl <= 0.0 || vis <= 0.0 {
+                return;
+            }
+            let h = normalize(add(l, v));
+            let nh = dot(n, h).max(0.0);
+            let vh = dot(v, h).max(0.0);
+            let fres = add(f0, mul(sub([1.0; 3], f0), (1.0 - vh).powi(5)));
+            // Area light: widen the lobe and keep its energy (Karis' representative trick).
+            let norm = (a / a_light).powi(2);
+            let s = ggx_d(nh, a_light) * norm * smith_v(nv, nl, a);
+            let spec = hadamard(mul(fres, s), energy);
+            let diff = mul(diffuse_albedo, 1.0 / PI);
+            c = add(c, mul(hadamard(add(diff, spec), e), nl * vis));
+        };
+        for (i, sun) in self.suns.iter().enumerate() {
+            let v = if i < MAX_SUNS { vis[i] } else { 1.0 };
+            direct(sun.l, sun.e, (a + sun.tan_half * 0.5).min(1.0), v);
+        }
+        for pt in &self.points {
+            let d = sub(pt.p, p);
+            let d2 = dot(d, d) / (self.unit * self.unit);
+            direct(normalize(d), mul(pt.e, 1.0 / d2.max(0.01)), a, 1.0);
+        }
+        if let Some((rim, strength)) = self.rim {
+            c = add(c, mul(rim, strength * (1.0 - nv).powi(5)));
+        }
+        add(c, m.emissive)
+    }
+
+    /// Shadow darkness (0 = fully lit) a shadow catcher shows at `p`.
+    fn catcher_shadow(&self, p: V3, n: V3, noise: f32) -> f32 {
+        let (mut occ, mut total) = (0.0, 0.0);
+        // World light the model blocks (what makes Cycles' catcher shadow broad and soft).
+        if let Some(sky) = &self.sky {
+            let e = self.env.irradiance(self.env_dir(n));
+            let w = (e[0] + e[1] + e[2]) * self.env_strength / PI;
+            occ += w * (1.0 - sky.visibility(p, n, noise));
+            total += w;
+        }
+        for sun in &self.suns {
+            let Some(sm) = &sun.shadow else { continue };
+            let w = (sun.e[0] + sun.e[1] + sun.e[2]) * dot(n, sun.l).max(0.0);
+            occ += w * (1.0 - sm.visibility(p, n, noise));
+            total += w;
+        }
+        if total > 0.0 {
+            occ / total
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Screen-space ambient occlusion over the G-buffer depth.
+struct Ssao<'a> {
+    iz: &'a [f32],
+    w: usize,
+    h: usize,
+    f: f32,
+    aspect: f32,
+    radius: f32,
+    strength: f32,
+    kernel: [V3; 12],
+}
+
+impl Ssao<'_> {
+    fn new_kernel() -> [V3; 12] {
+        std::array::from_fn(|i| {
+            let t = (i as f32 + 0.5) / 12.0;
+            let phi = i as f32 * 2.399_963;
+            let cos_t = (1.0 - t).sqrt();
+            let sin_t = t.sqrt();
+            let scale = 0.15 + 0.85 * ((i + 1) as f32 / 12.0).powi(2);
+            [phi.cos() * sin_t * scale, phi.sin() * sin_t * scale, cos_t * scale]
+        })
+    }
+
+    fn visibility(&self, p: V3, n: V3, noise: f32) -> f32 {
+        if self.strength <= 0.0 || self.radius <= 0.0 {
+            return 1.0;
+        }
+        let (t0, b0) = basis(n);
+        let (s, c) = (noise * 2.0 * PI).sin_cos();
+        let t = add(mul(t0, c), mul(b0, s));
+        let b = cross(n, t);
+        let (wf, hf) = (self.w as f32, self.h as f32);
+        let pz = -p[2];
+        let mut occ = 0.0;
+        for k in &self.kernel {
+            let sp = add(p, mul(add(add(mul(t, k[0]), mul(b, k[1])), mul(n, k[2])), self.radius));
+            let sz = -sp[2];
+            if sz <= 1e-4 {
+                continue;
+            }
+            let x = (self.f * sp[0] / sz / self.aspect * 0.5 + 0.5) * wf;
+            let y = (0.5 - self.f * sp[1] / sz * 0.5) * hf;
+            if x < 0.0 || y < 0.0 || x >= wf || y >= hf {
+                continue;
+            }
+            let iz = self.iz[y as usize * self.w + x as usize];
+            if iz <= 0.0 {
+                continue;
+            }
+            let scene_z = 1.0 / iz;
+            if scene_z < sz - self.radius * 0.03 {
+                occ += smoothstep(0.0, 1.0, self.radius / (pz - scene_z).abs().max(1e-6));
+            }
+        }
+        let vis = 1.0 - occ / self.kernel.len() as f32;
+        vis.max(0.0).powf(self.strength)
+    }
 }
 
 /// Render `m` into a `dev_w` × `dev_h` premultiplied RGBA pixmap.
 pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
     let mesh = load(&m.src)?;
-    let ss = m.aa.clamp(1, 4);
-    let (w, h) = (dev_w.max(1) * ss, dev_h.max(1) * ss);
+    let env = ibl::load(m.env.as_deref().unwrap_or("studio"))?;
+    let ss = m.aa.clamp(1, 4) as usize;
+    let (dev_w, dev_h) = (dev_w.max(1) as usize, dev_h.max(1) as usize);
+    let (w, h) = (dev_w * ss, dev_h * ss);
     let (wf, hf) = (w as f32, h as f32);
     let aspect = wf / hf;
     let half_fov = (m.fov.clamp(5.0, 120.0) * 0.5).to_radians();
@@ -297,132 +718,225 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
     let fit = (half_fov.tan() * aspect.min(1.0)).atan();
     let dist = mesh.radius / fit.sin();
     let scale = m.zoom.max(0.01);
+    let unit = mesh.radius * scale;
     let global = euler(m.rot_x, m.rot_y, m.rot_z);
-    let lights = Lights {
-        key: normalize(m.light.unwrap_or([-0.45, 0.65, 0.65])),
-        key_color: [m.key; 3],
-        rim: m.rim.as_deref().and_then(hex_linear).unwrap_or([0.6, 0.65, 0.8]),
-        rim_strength: m.rim_strength,
-        ambient: m.ambient,
-    };
+    let center = [m.pan[0] * mesh.radius, m.pan[1] * mesh.radius, -dist];
 
-    let mut color = vec![[0.0f32; 3]; (w * h) as usize];
-    let mut cover = vec![false; (w * h) as usize];
-    let mut zbuf = vec![f32::MIN; (w * h) as usize]; // stores 1/depth: larger = closer
-
+    // 1. Parts into view space.
+    let mut scene = Scene { pos: vec![], nrm: vec![], tris: vec![], tri_mat: vec![], mats: vec![] };
     for part in &mesh.parts {
         let pfx: Option<&PartFx> = m.parts.get(&part.name);
-        if pfx.is_some_and(|p| p.hidden) {
+        if pfx.is_some_and(|p| p.hidden) || scene.mats.len() >= MAX_PARTS {
             continue;
         }
         let local = pfx.map(|p| euler(p.rot[0], p.rot[1], p.rot[2])).unwrap_or(euler(0.0, 0.0, 0.0));
         let offset = pfx.map(|p| p.offset).unwrap_or([0.0; 3]);
         let mut mat = part.mat;
-        if let Some(c) = pfx.and_then(|p| p.color.as_deref()).and_then(hex_linear) {
-            mat.base = c;
-        }
-        if let Some(e) = pfx.and_then(|p| p.emissive.as_deref()).and_then(hex_linear) {
-            mat.emissive = e;
+        if let Some(p) = pfx {
+            if let Some(c) = &p.color {
+                mat.base = hex_linear(c);
+            }
+            if let Some(e) = &p.emissive {
+                mat.emissive = hex_linear(e);
+            }
+            if let Some(r) = p.roughness {
+                mat.roughness = r;
+            }
+            if let Some(mt) = p.metallic {
+                mat.metallic = mt;
+            }
         }
         let rot = rot_mul(&global, &local);
-        // View space: camera at +dist on Z looking toward -Z.
-        let vp: Vec<V3> = part
-            .pos
-            .iter()
-            .map(|p| {
-                let pl = add(add(rot_apply(&local, sub(*p, part.center)), part.center), offset);
-                let g = mul(rot_apply(&global, sub(pl, mesh.center)), scale);
-                [g[0] + m.pan[0] * mesh.radius, g[1] + m.pan[1] * mesh.radius, g[2] - dist]
-            })
-            .collect();
-        let vn: Vec<V3> = part.nrm.iter().map(|n| rot_apply(&rot, *n)).collect();
-        let near = dist * 0.02;
-        let screen: Vec<[f32; 3]> = vp
-            .iter()
-            .map(|p| {
-                let iz = 1.0 / (-p[2]).max(near);
-                let x = f * p[0] * iz / aspect;
-                let y = f * p[1] * iz;
-                [(x * 0.5 + 0.5) * wf, (0.5 - y * 0.5) * hf, iz]
-            })
-            .collect();
-
+        let base = scene.pos.len() as u32;
+        let mi = scene.mats.len() as u8;
+        scene.mats.push(mat);
+        for p in &part.pos {
+            let pl = add(add(rot_apply(&local, sub(*p, part.center)), part.center), offset);
+            scene.pos.push(add(mul(rot_apply(&global, sub(pl, mesh.center)), scale), center));
+        }
+        scene.nrm.extend(part.nrm.iter().map(|n| rot_apply(&rot, *n)));
         for t in &part.tris {
-            let [a, b, c] = t.map(|i| i as usize);
-            if vp[a][2] > -near || vp[b][2] > -near || vp[c][2] > -near {
-                continue;
-            }
-            let (pa, pb, pc) = (screen[a], screen[b], screen[c]);
-            let area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
-            // Counter-clockwise in view space becomes clockwise with y pointing down.
-            if area >= 0.0 {
-                continue;
-            }
-            let inv_area = 1.0 / area;
-            let x0 = pa[0].min(pb[0]).min(pc[0]).floor().max(0.0) as i32;
-            let x1 = pa[0].max(pb[0]).max(pc[0]).ceil().min(wf - 1.0) as i32;
-            let y0 = pa[1].min(pb[1]).min(pc[1]).floor().max(0.0) as i32;
-            let y1 = pa[1].max(pb[1]).max(pc[1]).ceil().min(hf - 1.0) as i32;
-            if x1 < x0 || y1 < y0 {
-                continue;
-            }
-            for py in y0..=y1 {
-                let sy = py as f32 + 0.5;
-                for px in x0..=x1 {
-                    let sx = px as f32 + 0.5;
-                    let w0 = ((pc[0] - pb[0]) * (sy - pb[1]) - (pc[1] - pb[1]) * (sx - pb[0])) * inv_area;
-                    let w1 = ((pa[0] - pc[0]) * (sy - pc[1]) - (pa[1] - pc[1]) * (sx - pc[0])) * inv_area;
-                    let w2 = 1.0 - w0 - w1;
-                    if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
-                        continue;
-                    }
-                    let iz = w0 * pa[2] + w1 * pb[2] + w2 * pc[2];
-                    let k = (py as u32 * w + px as u32) as usize;
-                    if iz <= zbuf[k] {
-                        continue;
-                    }
-                    zbuf[k] = iz;
-                    // Perspective-correct weights.
-                    let (q0, q1, q2) = (w0 * pa[2] / iz, w1 * pb[2] / iz, w2 * pc[2] / iz);
-                    let n = normalize(add(add(mul(vn[a], q0), mul(vn[b], q1)), mul(vn[c], q2)));
-                    let pos = add(add(mul(vp[a], q0), mul(vp[b], q1)), mul(vp[c], q2));
-                    let v = normalize(mul(pos, -1.0));
-                    let n = if dot(n, v) < 0.0 { mul(n, -1.0) } else { n };
-                    color[k] = shade(n, v, &mat, &lights);
-                    cover[k] = true;
+            scene.tris.push(t.map(|i| i + base));
+            scene.tri_mat.push(mi);
+        }
+    }
+
+    // 2. Lights and shadow maps.
+    let default_sun = crate::spec::Light {
+        kind: "sun".into(),
+        dir: Some(m.light.unwrap_or([-0.45, 0.75, 0.5])),
+        pos: None,
+        color: None,
+        strength: m.key,
+        angle: 8.0,
+        shadow: true,
+    };
+    let lights = m.lights.clone().unwrap_or_else(|| vec![default_sun]);
+    let mut suns = vec![];
+    let mut points = vec![];
+    for l in &lights {
+        let e = mul(l.color.as_deref().map(hex_linear).unwrap_or([1.0; 3]), l.strength);
+        if l.kind == "point" {
+            let p = l.pos.unwrap_or([-1.5, 2.0, 2.0]);
+            points.push(PointLight { p: add(center, mul(p, unit)), e });
+        } else {
+            let dir = normalize(l.dir.unwrap_or([-0.45, 0.75, 0.5]));
+            let tan_half = (l.angle.clamp(0.0, 90.0) * 0.5).to_radians().tan();
+            let shadow = if l.shadow && m.shadows && suns.len() < MAX_SUNS { ShadowMap::build(dir, tan_half, &scene, 1536) } else { None };
+            suns.push(Sun { l: dir, e, tan_half, shadow });
+        }
+    }
+    let rot_r = m.env_rot.to_radians();
+    let lighting = Lighting {
+        env: &env,
+        env_strength: m.ambient,
+        env_rot: (rot_r.sin(), rot_r.cos()),
+        suns,
+        points,
+        rim: m.rim.as_deref().map(|c| (hex_linear(c), m.rim_strength)),
+        unit,
+        // A wide cone (about 100°) stands in for the upper hemisphere; low resolution
+        // keeps its very wide filter cheap.
+        sky: if m.floor.is_some() && m.shadows { ShadowMap::build([0.0, 1.0, 0.0], 1.2, &scene, 160) } else { None },
+    };
+
+    // 3. G-buffer.
+    let n = w * h;
+    let mut iz_buf = vec![0.0f32; n]; // 1/depth: larger = closer; 0 = empty
+    let mut nrm_buf = vec![[0i16; 2]; n];
+    let mut mat_buf = vec![EMPTY; n];
+    let near = dist * 0.02;
+    let screen: Vec<[f32; 3]> = scene
+        .pos
+        .iter()
+        .map(|p| {
+            let iz = 1.0 / (-p[2]).max(near);
+            let x = f * p[0] * iz / aspect;
+            let y = f * p[1] * iz;
+            [(x * 0.5 + 0.5) * wf, (0.5 - y * 0.5) * hf, iz]
+        })
+        .collect();
+    for (ti, t) in scene.tris.iter().enumerate() {
+        let [a, b, c] = t.map(|i| i as usize);
+        if scene.pos[a][2] > -near || scene.pos[b][2] > -near || scene.pos[c][2] > -near {
+            continue;
+        }
+        let (pa, pb, pc) = (screen[a], screen[b], screen[c]);
+        let area = (pb[0] - pa[0]) * (pc[1] - pa[1]) - (pb[1] - pa[1]) * (pc[0] - pa[0]);
+        // Counter-clockwise in view space becomes clockwise with y pointing down.
+        if area >= 0.0 {
+            continue;
+        }
+        let inv_area = 1.0 / area;
+        let x0 = pa[0].min(pb[0]).min(pc[0]).floor().max(0.0) as i32;
+        let x1 = pa[0].max(pb[0]).max(pc[0]).ceil().min(wf - 1.0) as i32;
+        let y0 = pa[1].min(pb[1]).min(pc[1]).floor().max(0.0) as i32;
+        let y1 = pa[1].max(pb[1]).max(pc[1]).ceil().min(hf - 1.0) as i32;
+        if x1 < x0 || y1 < y0 {
+            continue;
+        }
+        let (na, nb, nc) = (scene.nrm[a], scene.nrm[b], scene.nrm[c]);
+        let mi = scene.tri_mat[ti];
+        for py in y0..=y1 {
+            let sy = py as f32 + 0.5;
+            for px in x0..=x1 {
+                let sx = px as f32 + 0.5;
+                let w0 = ((pc[0] - pb[0]) * (sy - pb[1]) - (pc[1] - pb[1]) * (sx - pb[0])) * inv_area;
+                let w1 = ((pa[0] - pc[0]) * (sy - pc[1]) - (pa[1] - pc[1]) * (sx - pc[0])) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 < 0.0 || w1 < 0.0 || w2 < 0.0 {
+                    continue;
                 }
+                let iz = w0 * pa[2] + w1 * pb[2] + w2 * pc[2];
+                let k = py as usize * w + px as usize;
+                if iz <= iz_buf[k] {
+                    continue;
+                }
+                iz_buf[k] = iz;
+                // Perspective-correct normal.
+                let (q0, q1, q2) = (w0 * pa[2] / iz, w1 * pb[2] / iz, w2 * pc[2] / iz);
+                nrm_buf[k] = oct_encode(normalize(add(add(mul(na, q0), mul(nb, q1)), mul(nc, q2))));
+                mat_buf[k] = mi;
             }
         }
     }
 
-    // Tone map, encode sRGB and box-downsample the supersampled image.
+    // 4-6. Light every sample, view-transform, downsample.
+    let ssao = Ssao {
+        iz: &iz_buf,
+        w,
+        h,
+        f,
+        aspect,
+        radius: m.ao_distance * unit,
+        strength: m.ao,
+        kernel: Ssao::new_kernel(),
+    };
+    let floor = m.floor.as_ref().map(|fl| (center[1] - fl.y * unit, fl));
+    let view = parse_view(&m.view);
     let exposure = m.exposure;
-    let mut out = vec![0u8; (dev_w * dev_h * 4) as usize];
-    let n = (ss * ss) as f32;
-    for y in 0..dev_h {
+    let inv_n = 1.0 / (ss * ss) as f32;
+    let mut out = vec![0u8; dev_w * dev_h * 4];
+    out.par_chunks_mut(dev_w * 4).enumerate().for_each(|(y, row)| {
         for x in 0..dev_w {
             let mut acc = [0.0f32; 4];
+            // Shadows, AO and the floor are low-frequency: evaluate them once per
+            // output pixel (at its first sample of each kind) and reuse.
+            let mut cached: Option<(f32, [f32; MAX_SUNS])> = None;
+            let mut floor_alpha: Option<f32> = None;
             for sy in 0..ss {
                 for sx in 0..ss {
-                    let k = ((y * ss + sy) * w + (x * ss + sx)) as usize;
-                    if cover[k] {
-                        let c = color[k];
-                        acc[0] += linear_to_srgb(tonemap(c[0] * exposure));
-                        acc[1] += linear_to_srgb(tonemap(c[1] * exposure));
-                        acc[2] += linear_to_srgb(tonemap(c[2] * exposure));
+                    let (gx, gy) = (x * ss + sx, y * ss + sy);
+                    let k = gy * w + gx;
+                    let noise = ign(gx as f32, gy as f32);
+                    let ndc_x = (gx as f32 + 0.5) / wf * 2.0 - 1.0;
+                    let ndc_y = 1.0 - (gy as f32 + 0.5) / hf * 2.0;
+                    let ray = [ndc_x * aspect / f, ndc_y / f, -1.0];
+                    let model_z = if mat_buf[k] != EMPTY { 1.0 / iz_buf[k] } else { f32::MAX };
+                    // Floor hit, if it is in front of the model.
+                    let floor_hit = floor.and_then(|(fy, fl)| {
+                        if ray[1] >= 0.0 || fy >= 0.0 {
+                            return None;
+                        }
+                        let t = fy / ray[1];
+                        (t < model_z).then_some((mul(ray, t), fl))
+                    });
+                    if let Some((p, fl)) = floor_hit {
+                        let a = *floor_alpha.get_or_insert_with(|| {
+                            let rf = ((p[0] - center[0]).powi(2) + (p[2] - center[2]).powi(2)).sqrt() / unit;
+                            let fade = 1.0 - smoothstep(fl.size * 0.5, fl.size, rf);
+                            if fade <= 0.0 {
+                                return 0.0;
+                            }
+                            let up = [0.0, 1.0, 0.0];
+                            let shadow = lighting.catcher_shadow(p, up, noise);
+                            let ao = if rf < 2.5 { ssao.visibility(p, up, noise) } else { 1.0 };
+                            let dark = 1.0 - (1.0 - shadow) * ao;
+                            (fl.opacity * fade * dark).clamp(0.0, 1.0)
+                        });
+                        acc[3] += a;
+                    } else if mat_buf[k] != EMPTY {
+                        let p = mul(ray, model_z);
+                        let nn = oct_decode(nrm_buf[k]);
+                        let (ao, vis) = *cached.get_or_insert_with(|| (ssao.visibility(p, nn, noise), lighting.sun_vis(p, nn, noise)));
+                        let c = lighting.shade(p, nn, &scene.mats[mat_buf[k] as usize], ao, &vis);
+                        let d = display(mul(c, exposure), view);
+                        acc[0] += d[0];
+                        acc[1] += d[1];
+                        acc[2] += d[2];
                         acc[3] += 1.0;
                     }
                 }
             }
-            let o = ((y * dev_w + x) * 4) as usize;
-            // Premultiplied: colour sums already carry coverage.
-            out[o] = (acc[0] / n * 255.0 + 0.5) as u8;
-            out[o + 1] = (acc[1] / n * 255.0 + 0.5) as u8;
-            out[o + 2] = (acc[2] / n * 255.0 + 0.5) as u8;
-            out[o + 3] = (acc[3] / n * 255.0 + 0.5) as u8;
+            let o = x * 4;
+            // Premultiplied: colour sums already carry coverage; catcher pixels are black.
+            row[o] = (acc[0] * inv_n * 255.0 + 0.5) as u8;
+            row[o + 1] = (acc[1] * inv_n * 255.0 + 0.5) as u8;
+            row[o + 2] = (acc[2] * inv_n * 255.0 + 0.5) as u8;
+            row[o + 3] = (acc[3] * inv_n * 255.0 + 0.5).min(255.0) as u8;
         }
-    }
-    Pixmap::from_vec(out, IntSize::from_wh(dev_w.max(1), dev_h.max(1)).ok_or_else(|| anyhow!("model size"))?).ok_or_else(|| anyhow!("model pixmap"))
+    });
+    Pixmap::from_vec(out, IntSize::from_wh(dev_w as u32, dev_h as u32).ok_or_else(|| anyhow!("model size"))?).ok_or_else(|| anyhow!("model pixmap"))
 }
 
 #[cfg(test)]
@@ -449,5 +963,35 @@ mod tests {
     fn flat_normals_face_outward_for_ccw() {
         let (_, n, _) = flat_normals(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[[0, 1, 2]]);
         assert_eq!(n[0], [0.0, 0.0, 1.0]);
+    }
+
+    #[test]
+    fn octahedral_normals_round_trip() {
+        for n in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0], normalize([0.3, -0.7, -0.2]), normalize([-1.0, 1.0, 0.5])] {
+            let d = oct_decode(oct_encode(n));
+            assert!(dot(d, n) > 0.9999, "{n:?} -> {d:?}");
+        }
+    }
+
+    #[test]
+    fn agx_is_monotonic_and_maps_middle_grey_near_half() {
+        let mut last = -1.0;
+        for i in 0..=40 {
+            let v = agx([i as f32 / 10.0; 3])[0];
+            assert!(v >= last - 1e-5, "AgX not monotonic at {i}");
+            last = v;
+        }
+        let grey = agx([0.18; 3])[0];
+        assert!((0.4..0.6).contains(&grey), "{grey}");
+    }
+
+    #[test]
+    fn env_brdf_white_furnace_bounded() {
+        for r in [0.05, 0.3, 0.7, 1.0] {
+            for nv in [0.1, 0.5, 1.0] {
+                let (a, b) = env_brdf(r, nv);
+                assert!(a + b <= 1.05 && a + b > 0.2, "{r} {nv}: {a} {b}");
+            }
+        }
     }
 }
