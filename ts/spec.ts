@@ -87,7 +87,8 @@ export interface UseNode { t: "use"; id: string }
 export type Node = GroupNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
 
 export interface AudioTrack { src: string; atMs?: number; volume?: number; envelope?: [number, number][]; trimMs?: number }
-export interface Encode { crf?: number; preset?: string; pixFmt?: "yuv420p" | "yuvj420p"; audioBitrate?: string; extra?: string[] }
+/** `encoder`: "x264" (default), "auto" (first working hardware encoder), "nvenc", "amf", "qsv", "mf" or an ffmpeg encoder name. */
+export interface Encode { crf?: number; preset?: string; pixFmt?: "yuv420p" | "yuvj420p"; audioBitrate?: string; encoder?: string; extra?: string[] }
 export interface Spec {
   width: number; height: number; fps: number; background?: string; assetsDir?: string;
   defs?: Record<string, Node>;

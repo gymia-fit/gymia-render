@@ -29,7 +29,7 @@ use std::f32::consts::PI;
 use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, RwLock};
 
-type V3 = [f32; 3];
+pub(crate) type V3 = [f32; 3];
 type M4 = [[f32; 4]; 4];
 
 fn add(a: V3, b: V3) -> V3 {
@@ -107,12 +107,12 @@ fn m4_dir(m: &M4, d: V3) -> V3 {
 const IDENTITY: M4 = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
 
 #[derive(Clone, Copy)]
-struct Material {
+pub(crate) struct Material {
     /// Linear RGB.
-    base: V3,
-    metallic: f32,
-    roughness: f32,
-    emissive: V3,
+    pub base: V3,
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: V3,
 }
 
 struct Part {
@@ -258,7 +258,7 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
 // ---------------------------------------------------------------- view transforms
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum View {
+pub(crate) enum View {
     AgX,
     Filmic,
     Standard,
@@ -338,7 +338,7 @@ fn env_brdf(rough: f32, nv: f32) -> (f32, f32) {
 
 // ---------------------------------------------------------------- sampling helpers
 
-const DISK: [[f32; 2]; 16] = [
+pub(crate) const DISK: [[f32; 2]; 16] = [
     [-0.942_016_2, -0.399_062_16],
     [0.945_586_1, -0.768_907_25],
     [-0.094_184_1, -0.929_388_7],
@@ -385,7 +385,7 @@ fn oct_decode(e: [i16; 2]) -> V3 {
 }
 
 /// Two unit vectors perpendicular to `n` and each other.
-fn basis(n: V3) -> (V3, V3) {
+pub(crate) fn basis(n: V3) -> (V3, V3) {
     let hint = if n[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [1.0, 0.0, 0.0] };
     let t = normalize(cross(hint, n));
     (t, cross(n, t))
@@ -393,12 +393,12 @@ fn basis(n: V3) -> (V3, V3) {
 
 // ---------------------------------------------------------------- scene
 
-struct Scene {
-    pos: Vec<V3>,
-    nrm: Vec<V3>,
-    tris: Vec<[u32; 3]>,
-    tri_mat: Vec<u8>,
-    mats: Vec<Material>,
+pub(crate) struct Scene {
+    pub pos: Vec<V3>,
+    pub nrm: Vec<V3>,
+    pub tris: Vec<[u32; 3]>,
+    pub tri_mat: Vec<u8>,
+    pub mats: Vec<Material>,
 }
 
 const EMPTY: u8 = u8::MAX;
@@ -421,23 +421,42 @@ struct ShadowMap {
     tan_half: f32,
 }
 
+/// Where a sun's orthographic shadow map sits: basis, origin, size and depth range.
+pub(crate) struct ShadowFrame {
+    pub u: V3,
+    pub v: V3,
+    pub u0: f32,
+    pub v0: f32,
+    pub extent: f32,
+    pub min_d: f32,
+    pub max_d: f32,
+}
+
+pub(crate) fn shadow_frame(l: V3, scene: &Scene) -> Option<ShadowFrame> {
+    let (u, v) = basis(l);
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for p in &scene.pos {
+        let q = [dot(*p, u), dot(*p, v), dot(*p, l)];
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]) * 1.04;
+    if !extent.is_finite() || extent <= 0.0 {
+        return None;
+    }
+    let (u0, v0) = ((lo[0] + hi[0]) * 0.5 - extent * 0.5, (lo[1] + hi[1]) * 0.5 - extent * 0.5);
+    Some(ShadowFrame { u, v, u0, v0, extent, min_d: lo[2], max_d: hi[2] })
+}
+
 impl ShadowMap {
     fn build(l: V3, tan_half: f32, scene: &Scene, res: usize) -> Option<ShadowMap> {
-        let (u, v) = basis(l);
+        let fr = shadow_frame(l, scene)?;
+        let (u, v, u0, v0) = (fr.u, fr.v, fr.u0, fr.v0);
+        let hi = [0.0, 0.0, fr.max_d];
+        let texel = fr.extent / res as f32;
         let proj: Vec<V3> = scene.pos.iter().map(|p| [dot(*p, u), dot(*p, v), dot(*p, l)]).collect();
-        let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-        for p in &proj {
-            for k in 0..3 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-        }
-        let extent = (hi[0] - lo[0]).max(hi[1] - lo[1]) * 1.04;
-        if !extent.is_finite() || extent <= 0.0 {
-            return None;
-        }
-        let texel = extent / res as f32;
-        let (u0, v0) = ((lo[0] + hi[0]) * 0.5 - extent * 0.5, (lo[1] + hi[1]) * 0.5 - extent * 0.5);
         let mut depth = vec![f32::MIN; res * res];
         let rf = res as f32;
         for t in &scene.tris {
@@ -532,9 +551,10 @@ struct Sun {
     shadow: Option<ShadowMap>,
 }
 
-struct PointLight {
-    p: V3,
-    e: V3,
+#[derive(Clone)]
+pub(crate) struct PointLight {
+    pub p: V3,
+    pub e: V3,
 }
 
 struct Lighting<'a> {
@@ -643,6 +663,11 @@ impl Lighting<'_> {
     }
 }
 
+/// The SSAO sample kernel (shared with the GPU backend).
+pub(crate) fn ssao_kernel() -> [V3; 12] {
+    Ssao::new_kernel()
+}
+
 /// Screen-space ambient occlusion over the G-buffer depth.
 struct Ssao<'a> {
     iz: &'a [f32],
@@ -704,14 +729,61 @@ impl Ssao<'_> {
 }
 
 /// Render `m` into a `dev_w` × `dev_h` premultiplied RGBA pixmap.
+/// One sun, shared by both backends.
+pub(crate) struct SunSpec {
+    pub l: V3,
+    pub e: V3,
+    pub tan_half: f32,
+    pub shadow: bool,
+}
+
+/// Everything a backend needs for one frame: geometry in view space, lights, camera.
+pub(crate) struct Prepared {
+    pub scene: Scene,
+    pub env: Arc<Env>,
+    pub ss: usize,
+    pub dev_w: usize,
+    pub dev_h: usize,
+    pub f: f32,
+    pub aspect: f32,
+    pub dist: f32,
+    pub unit: f32,
+    pub center: V3,
+    pub suns: Vec<SunSpec>,
+    pub points: Vec<PointLight>,
+    pub env_strength: f32,
+    pub env_rot: (f32, f32),
+    pub rim: Option<(V3, f32)>,
+    pub ao_radius: f32,
+    pub ao_strength: f32,
+    /// View-space y, opacity, fade size (radii).
+    pub floor: Option<(f32, f32, f32)>,
+    pub view: View,
+    pub exposure: f32,
+    /// Sky occlusion for the shadow catcher.
+    pub sky: bool,
+}
+
+/// Render `m` into a `dev_w` × `dev_h` premultiplied RGBA pixmap, on the GPU when
+/// one is available (see `crate::gpu`), else on the CPU. Both give the same image.
 pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
+    let p = prepare(m, dev_w, dev_h)?;
+    if let Some(gpu) = crate::gpu::get() {
+        let r = gpu.lock().unwrap_or_else(|e| e.into_inner()).render_model(&p);
+        match r {
+            Ok(pm) => return Ok(pm),
+            Err(e) => crate::gpu::disable(&e),
+        }
+    }
+    render_cpu(&p)
+}
+
+fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
     let mesh = load(&m.src)?;
     let env = ibl::load(m.env.as_deref().unwrap_or("studio"))?;
     let ss = m.aa.clamp(1, 4) as usize;
     let (dev_w, dev_h) = (dev_w.max(1) as usize, dev_h.max(1) as usize);
-    let (w, h) = (dev_w * ss, dev_h * ss);
-    let (wf, hf) = (w as f32, h as f32);
-    let aspect = wf / hf;
+    let aspect = dev_w as f32 / dev_h as f32;
     let half_fov = (m.fov.clamp(5.0, 120.0) * 0.5).to_radians();
     let f = 1.0 / half_fov.tan();
     // Fit the bounding sphere in the narrower side of the viewport.
@@ -722,7 +794,7 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
     let global = euler(m.rot_x, m.rot_y, m.rot_z);
     let center = [m.pan[0] * mesh.radius, m.pan[1] * mesh.radius, -dist];
 
-    // 1. Parts into view space.
+    // Parts into view space.
     let mut scene = Scene { pos: vec![], nrm: vec![], tris: vec![], tri_mat: vec![], mats: vec![] };
     for part in &mesh.parts {
         let pfx: Option<&PartFx> = m.parts.get(&part.name);
@@ -761,7 +833,7 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
         }
     }
 
-    // 2. Lights and shadow maps.
+    // Lights.
     let default_sun = crate::spec::Light {
         kind: "sun".into(),
         dir: Some(m.light.unwrap_or([-0.45, 0.75, 0.5])),
@@ -782,24 +854,62 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
         } else {
             let dir = normalize(l.dir.unwrap_or([-0.45, 0.75, 0.5]));
             let tan_half = (l.angle.clamp(0.0, 90.0) * 0.5).to_radians().tan();
-            let shadow = if l.shadow && m.shadows && suns.len() < MAX_SUNS { ShadowMap::build(dir, tan_half, &scene, 1536) } else { None };
-            suns.push(Sun { l: dir, e, tan_half, shadow });
+            let shadow = l.shadow && m.shadows && suns.len() < MAX_SUNS;
+            suns.push(SunSpec { l: dir, e, tan_half, shadow });
         }
     }
     let rot_r = m.env_rot.to_radians();
-    let lighting = Lighting {
-        env: &env,
-        env_strength: m.ambient,
-        env_rot: (rot_r.sin(), rot_r.cos()),
+    Ok(Prepared {
+        scene,
+        env,
+        ss,
+        dev_w,
+        dev_h,
+        f,
+        aspect,
+        dist,
+        unit,
+        center,
         suns,
         points,
+        env_strength: m.ambient,
+        env_rot: (rot_r.sin(), rot_r.cos()),
         rim: m.rim.as_deref().map(|c| (hex_linear(c), m.rim_strength)),
-        unit,
-        // A wide cone (about 100°) stands in for the upper hemisphere; low resolution
-        // keeps its very wide filter cheap.
-        sky: if m.floor.is_some() && m.shadows { ShadowMap::build([0.0, 1.0, 0.0], 1.2, &scene, 160) } else { None },
-    };
+        ao_radius: m.ao_distance * unit,
+        ao_strength: m.ao,
+        floor: m.floor.as_ref().map(|fl| (center[1] - fl.y * unit, fl.opacity, fl.size)),
+        view: parse_view(&m.view),
+        exposure: m.exposure,
+        sky: m.floor.is_some() && m.shadows,
+    })
+}
 
+/// Shadow-map resolution for suns, and for the shadow catcher's sky occlusion.
+pub(crate) const SUN_MAP: usize = 1536;
+pub(crate) const SKY_MAP: usize = 160;
+/// The sky occluder: a wide cone (about 100°) standing in for the upper hemisphere.
+pub(crate) const SKY_TAN_HALF: f32 = 1.2;
+
+fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
+    let scene = &pr.scene;
+    let (ss, dev_w, dev_h, f, aspect, dist, unit, center) = (pr.ss, pr.dev_w, pr.dev_h, pr.f, pr.aspect, pr.dist, pr.unit, pr.center);
+    let (w, h) = (dev_w * ss, dev_h * ss);
+    let (wf, hf) = (w as f32, h as f32);
+    let suns = pr
+        .suns
+        .iter()
+        .map(|s| Sun { l: s.l, e: s.e, tan_half: s.tan_half, shadow: if s.shadow { ShadowMap::build(s.l, s.tan_half, scene, SUN_MAP) } else { None } })
+        .collect();
+    let lighting = Lighting {
+        env: &pr.env,
+        env_strength: pr.env_strength,
+        env_rot: pr.env_rot,
+        suns,
+        points: pr.points.clone(),
+        rim: pr.rim,
+        unit,
+        sky: if pr.sky { ShadowMap::build([0.0, 1.0, 0.0], SKY_TAN_HALF, scene, SKY_MAP) } else { None },
+    };
     // 3. G-buffer.
     let n = w * h;
     let mut iz_buf = vec![0.0f32; n]; // 1/depth: larger = closer; 0 = empty
@@ -868,13 +978,13 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
         h,
         f,
         aspect,
-        radius: m.ao_distance * unit,
-        strength: m.ao,
+        radius: pr.ao_radius,
+        strength: pr.ao_strength,
         kernel: Ssao::new_kernel(),
     };
-    let floor = m.floor.as_ref().map(|fl| (center[1] - fl.y * unit, fl));
-    let view = parse_view(&m.view);
-    let exposure = m.exposure;
+    let floor = pr.floor;
+    let view = pr.view;
+    let exposure = pr.exposure;
     let inv_n = 1.0 / (ss * ss) as f32;
     let mut out = vec![0u8; dev_w * dev_h * 4];
     out.par_chunks_mut(dev_w * 4).enumerate().for_each(|(y, row)| {
@@ -894,17 +1004,17 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
                     let ray = [ndc_x * aspect / f, ndc_y / f, -1.0];
                     let model_z = if mat_buf[k] != EMPTY { 1.0 / iz_buf[k] } else { f32::MAX };
                     // Floor hit, if it is in front of the model.
-                    let floor_hit = floor.and_then(|(fy, fl)| {
+                    let floor_hit = floor.and_then(|(fy, opacity, size)| {
                         if ray[1] >= 0.0 || fy >= 0.0 {
                             return None;
                         }
                         let t = fy / ray[1];
-                        (t < model_z).then_some((mul(ray, t), fl))
+                        (t < model_z).then_some((mul(ray, t), (opacity, size)))
                     });
-                    if let Some((p, fl)) = floor_hit {
+                    if let Some((p, (opacity, size))) = floor_hit {
                         let a = *floor_alpha.get_or_insert_with(|| {
                             let rf = ((p[0] - center[0]).powi(2) + (p[2] - center[2]).powi(2)).sqrt() / unit;
-                            let fade = 1.0 - smoothstep(fl.size * 0.5, fl.size, rf);
+                            let fade = 1.0 - smoothstep(size * 0.5, size, rf);
                             if fade <= 0.0 {
                                 return 0.0;
                             }
@@ -912,7 +1022,7 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
                             let shadow = lighting.catcher_shadow(p, up, noise);
                             let ao = if rf < 2.5 { ssao.visibility(p, up, noise) } else { 1.0 };
                             let dark = 1.0 - (1.0 - shadow) * ao;
-                            (fl.opacity * fade * dark).clamp(0.0, 1.0)
+                            (opacity * fade * dark).clamp(0.0, 1.0)
                         });
                         acc[3] += a;
                     } else if mat_buf[k] != EMPTY {

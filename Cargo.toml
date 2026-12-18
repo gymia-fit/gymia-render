@@ -23,6 +23,10 @@ mimalloc = "0.1.52"
 base64 = "0.23.1"
 tiny_http = "0.12"
 gltf = { version = "1", default-features = false, features = ["import", "utils", "names"] }
+wgpu = "31"
+pollster = "1"
+bytemuck = { version = "1", features = ["derive"] }
+half = { version = "2", features = ["bytemuck"] }
 
 [profile.release]
 opt-level = 3

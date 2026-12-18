@@ -126,7 +126,12 @@ through an offscreen layer, as in CSS.
 
 **Audio:** `{ src, atMs, volume | envelope: [[ms, gain], ...], trimMs }`. Delays are sample-exact at 48 kHz.
 
-**Encode:** `{ crf (18), preset ("veryfast"), pixFmt: "yuv420p" (bt709 tv) | "yuvj420p" (bt601 full), audioBitrate, extra: [ffmpeg args] }`.
+**Encode:** `{ crf (18), preset ("veryfast"), pixFmt: "yuv420p" (bt709 tv) | "yuvj420p" (bt601 full), audioBitrate, encoder, extra: [ffmpeg args] }`.
+
+`encoder` (or `--encoder`): `"x264"` (default, same output everywhere), `"auto"`
+(the first hardware H.264 encoder that actually works here: NVIDIA NVENC, AMD AMF,
+Intel Quick Sync, then Windows Media Foundation, else x264), or one of `"nvenc"`,
+`"amf"`, `"qsv"`, `"mf"`. `crf` maps to each encoder's constant-quality setting.
 
 ## 3D models
 
@@ -153,6 +158,14 @@ EEVEE lights a scene, on the CPU, then composited like any image:
 
 Animate it the same way as everything else: change `rotY`, `zoom`, `pan` or a
 part's `offset` per frame. Every named glTF node is a part.
+
+**GPU.** When the machine has a GPU (Vulkan, Metal or DX12, through
+[wgpu](https://wgpu.rs)), models render there with the same passes and shading;
+otherwise on the CPU. Both give the same image (mean difference under 1/255).
+On an integrated AMD Radeon the 6.5 s dumbbell reel renders in 11 s instead of
+32 s, and a studio preview frame in about 60 ms instead of 470 ms. `--gpu off`
+(or `GYMIA_RENDER_GPU=off`) forces the CPU; `--gpu on` also accepts software
+adapters. Servers without a GPU just use the CPU path.
 
 To check the shading against Blender, `gymia-render studio-env studio.hdr` writes
 the built-in world as a `.hdr`. Lit with it, the same model, camera and sun
@@ -197,7 +210,7 @@ individual fast paths.
 
 - TypeScript SDK with keyframes and easing helpers
 - Textures for 3D models
-- GPU backend (wgpu) for 3D, with the CPU path as fallback
+- GPU compositing for the 2D layers
 
 ## License
 

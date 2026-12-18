@@ -56,12 +56,15 @@ pub struct Encode {
     /// "yuvj420p" (Remotion's jpeg-frame output) or "yuv420p" (bt709 tv range).
     pub pix_fmt: String,
     pub audio_bitrate: String,
+    /// "x264" (default), "auto" (first working hardware encoder, else x264),
+    /// "nvenc", "amf", "qsv", "mf", or any ffmpeg encoder name.
+    pub encoder: String,
     pub extra: Vec<String>,
 }
 
 impl Default for Encode {
     fn default() -> Self {
-        Self { crf: 18, preset: "veryfast".into(), pix_fmt: "yuv420p".into(), audio_bitrate: "320k".into(), extra: vec![] }
+        Self { crf: 18, preset: "veryfast".into(), pix_fmt: "yuv420p".into(), audio_bitrate: "320k".into(), encoder: "x264".into(), extra: vec![] }
     }
 }
 

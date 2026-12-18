@@ -11,6 +11,8 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod encoder;
+mod gpu;
 mod ibl;
 mod model;
 mod prefix;
@@ -43,11 +45,13 @@ struct Args {
     /// Print `progress <done> <total>` lines to stderr while encoding (used by the studio).
     progress: bool,
     assets_dir: Option<PathBuf>,
+    /// Overrides the spec's `encode.encoder`.
+    encoder: Option<String>,
 }
 
 fn parse_args() -> Result<Args> {
     let mut it = std::env::args().skip(1);
-    let mut a = Args { spec: PathBuf::new(), out: PathBuf::from("out.mp4"), fonts: None, threads: None, stills: None, audio: true, bench: false, raw: false, raw_yuv: false, ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()), progress: false, assets_dir: None };
+    let mut a = Args { spec: PathBuf::new(), out: PathBuf::from("out.mp4"), fonts: None, threads: None, stills: None, audio: true, bench: false, raw: false, raw_yuv: false, ffmpeg: std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".into()), progress: false, assets_dir: None, encoder: std::env::var("GYMIA_RENDER_ENCODER").ok() };
     let mut have_spec = false;
     while let Some(x) = it.next() {
         match x.as_str() {
@@ -66,9 +70,12 @@ fn parse_args() -> Result<Args> {
             }
             "--ffmpeg" => a.ffmpeg = it.next().context("--ffmpeg PATH")?,
             "--progress" => a.progress = true,
+            // GPU for 3D models: auto (default), on, off. Read by crate::gpu via the env.
+            "--gpu" => std::env::set_var("GYMIA_RENDER_GPU", it.next().context("--gpu auto|on|off")?),
+            "--encoder" => a.encoder = Some(it.next().context("--encoder x264|auto|nvenc|amf|qsv|mf")?),
             "--assets-dir" => a.assets_dir = Some(it.next().context("--assets-dir needs a dir")?.into()),
             "-h" | "--help" => {
-                println!("usage: gymia-render <spec.json> -o out.mp4 [--fonts DIR] [--assets-dir DIR] [--threads N] [--still N | --stills a,b] [--no-audio] [--raw | --raw-yuv]");
+                println!("usage: gymia-render <spec.json> -o out.mp4 [--fonts DIR] [--assets-dir DIR] [--threads N] [--still N | --stills a,b] [--no-audio] [--encoder x264|auto|nvenc|amf|qsv|mf] [--gpu auto|on|off] [--raw | --raw-yuv]");
                 println!("       gymia-render studio <scene.json | scene.mjs> [--port N] [--no-open] [--fonts DIR] [--cmd \"node build.mjs\"]");
                 std::process::exit(0);
             }
@@ -253,7 +260,8 @@ fn main() -> Result<()> {
     if rgb_pipe {
         cmd.args(["-vf", vf]);
     }
-    cmd.args(["-c:v", "libx264", "-preset", &enc.preset, "-crf"]).arg(enc.crf.to_string());
+    let encoder = encoder::resolve(&args.ffmpeg, args.encoder.as_deref().unwrap_or(&enc.encoder));
+    cmd.args(encoder::video_args(&encoder, enc.crf, &enc.preset));
     cmd.args(&tags);
     if !tracks.is_empty() {
         cmd.args(["-c:a", "aac", "-b:a", &enc.audio_bitrate, "-ar", "48000", "-ac", "2"]);
@@ -306,7 +314,7 @@ fn main() -> Result<()> {
         eprintln!("shared leading layers: {}/{n} frames", p.covered());
     }
     eprintln!(
-        "rendered {n} frames ({dur:.2}s video) -> {} | parse {:.2}s, render+encode {:.2}s, total {:.2}s ({:.1} fps)",
+        "rendered {n} frames ({dur:.2}s video) -> {} | parse {:.2}s, render+encode {:.2}s, total {:.2}s ({:.1} fps) [{encoder}]",
         args.out.display(),
         t_parse.as_secs_f64(),
         render_s,

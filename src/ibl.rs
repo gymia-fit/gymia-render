@@ -212,6 +212,16 @@ impl Env {
         Env { levels, sh }
     }
 
+    /// Prefiltered reflection maps as (roughness, map), sharpest first.
+    pub fn levels(&self) -> &[(f32, Equirect)] {
+        &self.levels
+    }
+
+    /// L2 spherical harmonics of the radiance (view space).
+    pub fn sh(&self) -> &[V3; 9] {
+        &self.sh
+    }
+
     /// Reflected radiance along `d` for a surface of perceptual roughness `rough`.
     pub fn specular(&self, d: V3, rough: f32) -> V3 {
         let rough = rough.clamp(0.0, 1.0);
