@@ -571,7 +571,7 @@ impl Studio {
         let t = Instant::now();
         let loaded = (|| -> Result<(Spec, Vec<u8>)> {
             let raw = Self::build(&sc)?;
-            let mut spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
+            let mut spec: Spec = crate::spec::parse(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
             spec.fold_motion_blur();
             if spec.frames.is_empty() {
                 bail!("the spec has no frames");
@@ -1274,7 +1274,7 @@ pub fn thumb(args: Vec<String>) -> Result<()> {
     crate::text::load(&fonts)?;
     let sc = Scene::new(scene, cmd);
     let raw = Studio::build(&sc)?;
-    let mut spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
+    let mut spec: Spec = crate::spec::parse(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
             spec.fold_motion_blur();
     if spec.frames.is_empty() {
         bail!("the spec has no frames");

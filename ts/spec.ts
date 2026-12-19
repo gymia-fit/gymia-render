@@ -36,6 +36,8 @@ export interface Effect {
 }
 /** Whole-frame finishing (colour grade). On the spec, or as a { t: "post" } node in a frame to animate it. */
 export interface Post {
+  /** Built-in grade: "cinematic" | "night" | "film" | "clean"; fields you set win. */
+  preset?: "cinematic" | "night" | "film" | "clean";
   exposure?: number; contrast?: number; saturation?: number; temperature?: number; tint?: number; lift?: number;
   /** .cube 3D LUT file (assets path) and how much of it (0..1). */
   lut?: string; lutMix?: number;
@@ -76,6 +78,9 @@ export interface GroupNode extends Fx {
  *  layer group with `depth` to get parallax/DOF. Not inside `box` (flex) nodes. */
 export interface ParticlesNode extends Fx {
   t: "particles";
+  /** Built-in effect: "rain" | "snow" | "embers" | "fire" | "smoke" | "mist" | "clouds" | "stars" | "dust".
+   *  Fills every field you leave out (sized to the canvas); usually only `time` (+ `x`, `y`) needed. */
+  preset?: "rain" | "snow" | "embers" | "fire" | "smoke" | "mist" | "clouds" | "stars" | "dust";
   time: number; seed?: number;
   /** Emitter centre; spawn area: point | rect (w x h) | circle (diameter w) | line (w long, across `angle`). */
   x?: number; y?: number; shape?: "point" | "rect" | "circle" | "line"; w?: number; h?: number;
@@ -158,14 +163,30 @@ export interface VideoNode extends Fx {
   crop?: [number, number, number, number];
 }
 /** Per-part override, keyed by glTF node / mesh name. `offset` is in model units, `rot` in degrees about the part's centre. */
-export interface PartFx { offset?: [number, number, number]; rot?: [number, number, number]; color?: string; emissive?: string; roughness?: number; metallic?: number; hidden?: boolean }
-/** A light in view space (x right, y up, z toward the camera). Sun: `dir` toward the light, soft shadows from `angle` (degrees). Point: `pos` in bounding-sphere radii from the model's centre, no shadows. */
+export interface PartFx {
+  offset?: [number, number, number]; rot?: [number, number, number]; color?: string; emissive?: string; roughness?: number; metallic?: number; hidden?: boolean;
+  /** Procedural detail, no UVs or files needed (makes CSG/low-poly models look real). `color` tints it.
+   *  window = leaded glass, one brightness per window (set `emissive`). */
+  surface?: "masonry" | "rock" | "slate" | "wood" | "metal" | "ground" | "window";
+  /** Feature size multiplier (block, tile, plank), relief strength (1), weathering 0..1 (0.5: grime, streaks, moss, rust). */
+  surfaceScale?: number; bump?: number; wear?: number;
+  /** Image texture projected from 3 sides (no UVs needed); `texSize` = model units per repeat. */
+  texture?: string; normalMap?: string; roughMap?: string; texSize?: number;
+  /** Emissive parts light nearby surfaces (e.g. windows on stone); strength ~0.3-1. */
+  glow?: number;
+}
+/** Fog inside the model's 3D space (distances in bounding-sphere radii). `scatter` > 0 adds light shafts from the suns. */
+export interface ModelFog { color?: string; density?: number; start?: number; height?: number; scatter?: number; anisotropy?: number }
+/** A light in view space (x right, y up, z toward the camera). Sun: `dir` toward the light, soft shadows from `angle` (degrees). Point: `pos` in bounding-sphere radii from the model's centre; casts shadows unless `shadow: false`. */
 export interface Light { kind?: "sun" | "point"; dir?: [number, number, number]; pos?: [number, number, number]; color?: string; strength?: number; angle?: number; shadow?: boolean }
 /** Shadow-catcher floor `y` radii below the model's centre; only shadow and contact AO are drawn. */
 export interface Floor { y?: number; opacity?: number; size?: number }
 /** A 3D model (.glb / .gltf) drawn into `x, y, w, h`, lit like Blender's EEVEE. Rotations in degrees, applied X · Y · Z. */
 export interface ModelNode extends Fx {
   t: "model"; src: string; x?: number; y?: number; w: number; h: number;
+  /** Lighting rig (lights, env, ambient, exposure, fog): "moonlit" | "storm-night" | "golden-hour" | "overcast" | "studio". Fields you set win. */
+  preset?: "moonlit" | "storm-night" | "golden-hour" | "overcast" | "studio";
+  fog?: ModelFog;
   rotX?: number; rotY?: number; rotZ?: number;
   /** 1 = bounding sphere fills the box's shorter side. */
   zoom?: number;

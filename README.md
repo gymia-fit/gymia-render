@@ -49,6 +49,14 @@ gymia-render spec.json --bench                # rasterise only, print fps
 Other flags: `--threads N`, `--no-audio`, `--ffmpeg PATH`, `--raw` / `--raw-yuv`
 (write raw frames to stdout instead of encoding).
 
+For AI agents, `spec` prints a compact reference ([`docs/llms.txt`](docs/llms.txt)):
+
+```sh
+gymia-render spec                 # compact reference
+gymia-render spec --full          # full typed spec
+gymia-render spec --presets       # preset values
+```
+
 ## Studio
 
 A local preview app, started from the same binary:
@@ -172,11 +180,14 @@ EEVEE lights a scene, on the CPU, then composited like any image:
 
 - **Principled-style materials** from the file's PBR factors: Lambert diffuse,
   GGX specular with Smith visibility, Fresnel and multiscatter energy
-  compensation. (Textures are ignored for now.)
+  compensation.
+- **Maps.** glTF base colour, metallic-roughness, normal, emissive and occlusion
+  maps are read, with UVs, vertex colours and tangents.
 - **World lighting from an HDRI**: the built-in `"studio"` (softboxes and a
   strip light), a plain `"#rrggbb"`, or any equirectangular `.hdr` in Blender's
   mapping, so a Poly Haven HDRI lights the model as it would in Blender.
-- **Lights**: suns with soft shadows from their angle (like a Blender sun), and point lights.
+- **Lights**: suns with soft shadows from their angle (like a Blender sun), and point
+  lights. Point lights cast shadows unless `shadow: false`.
 - **Ambient occlusion**, a **shadow-catcher floor** that drops only the shadow
   onto whatever 2D background sits behind, and Blender's **AgX** view transform.
 
@@ -197,7 +208,8 @@ otherwise on the CPU. Both give the same image (mean difference under 1/255).
 On an integrated AMD Radeon the 6.5 s dumbbell reel renders in 11 s instead of
 32 s, and a studio preview frame in about 60 ms instead of 470 ms. `--gpu off`
 (or `GYMIA_RENDER_GPU=off`) forces the CPU; `--gpu on` also accepts software
-adapters. Servers without a GPU just use the CPU path.
+adapters. Servers without a GPU just use the CPU path. Surface detail, model fog, point-light
+shadows and glow currently render on the CPU path, so frames that use them skip the GPU.
 
 To check the shading against Blender, `gymia-render studio-env studio.hdr` writes
 the built-in world as a `.hdr`. Lit with it, the same model, camera and sun
@@ -213,6 +225,54 @@ sculta eval --strict --scene --out dumbbell.glb dumbbell.sculta
 ```
 
 Any tool that exports `.glb` works (Blender, Sculta, online converters).
+
+### Surface detail
+
+Parts can get a procedural or image surface. No UVs are needed. Set these in `parts`:
+
+- `surface`: `masonry`, `rock`, `slate`, `wood`, `metal`, `ground` or `window`.
+  `surfaceScale` sets the feature size, `bump` the relief (1 by default) and `wear`
+  (0 to 1) the grime, streaks and moss. `window` is leaded glass with one brightness
+  per window, so set `emissive` too.
+- `texture`: an image projected from three sides. `texSize` sets the model units per
+  repeat. `normalMap` and `roughMap` take images in the same way.
+- `glow` (0.3 to 1): an emissive part lights the surfaces around it.
+
+```json
+{ "t": "model", "src": "3d/castle.glb", "x": 0, "y": 0, "w": 1080, "h": 1080,
+  "parts": {
+    "walls": { "surface": "masonry", "surfaceScale": 1.5, "bump": 0.8, "wear": 0.4 },
+    "roof": { "surface": "slate" },
+    "windows": { "surface": "window", "emissive": "#ff9a48", "glow": 0.5 }
+  } }
+```
+
+### Fog and light shafts
+
+The model's `fog` field fills the space around the model. Distances are in
+bounding-sphere radii.
+
+- `color`, `density`, `start` and `height` set the haze.
+- `scatter` above 0 adds light shafts from the suns.
+- `anisotropy` shapes the scatter.
+
+```json
+{ "fog": { "color": "#9fb4d8", "density": 0.15, "start": 1, "scatter": 0.6, "anisotropy": 0.5 } }
+```
+
+## Presets
+
+`preset` fills every field you leave out. Fields you set win, and objects merge, so
+you only change what differs.
+
+- **Model lighting** (on a `model` node): `moonlit`, `storm-night`, `golden-hour`,
+  `overcast`, `studio`. Each sets the lights, world, ambient, exposure and fog.
+- **Particles** (on a `particles` node): `rain`, `snow`, `embers`, `fire`, `smoke`,
+  `mist`, `clouds`, `stars`, `dust`. Sizes scale to the canvas.
+- **Post** (on the spec or a `post` node): `cinematic`, `night`, `film`, `clean`.
+
+Preset values written as `"W*0.5"` or `"H*1.2"` scale with the spec's width and height.
+`gymia-render spec --presets` prints every preset's values.
 
 ## Fonts
 
@@ -241,7 +301,6 @@ individual fast paths.
 ## Roadmap
 
 - TypeScript SDK with keyframes and easing helpers
-- Textures for 3D models
 - GPU compositing for the 2D layers
 
 ## License

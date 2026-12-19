@@ -1,0 +1,47 @@
+# gymia-render — compact reference for agents
+
+Renders video from JSON: `gymia-render spec.json -o out.mp4`. Stills: `--still N` / `--stills a,b -o dir/`.
+Full typed spec: `gymia-render spec --full`. Preset values: `gymia-render spec --presets`.
+
+## Spec
+{ width, height, fps, frames: Node[][], audio?: [{src, atMs, volume}], post?: Post, defs? }
+Immediate mode: a script computes each frame's node list (ms = frame / fps * 1000).
+A scene script prints the spec JSON to stdout when GYMIA_RENDER_STUDIO is set.
+
+## Nodes (t = type). All take tx, ty, scale, rot, origin, opacity, blend.
+- rect {x,y,w,h,r,fill} · text {text,x,y,size,weight,color,family,anchor,ls} · image {src,x,y,w,h}
+- path {d (SVG path), fill, stroke{w,color}, trim}
+- box: flexbox {dir,gap,pad,align,bg,r,children}
+- group {children, layer:"Name", depth (px behind screen), effects:[{glow}|{blur}|{shadow}], mask}
+- camera {x,y,z (dolly),zoom,focus,aperture,fog,fogColor}: layers with depth get parallax, DOF, fog
+- particles {preset, time (s since start), x, y}: presets rain snow embers fire smoke mist clouds stars dust
+- model (.glb) {src,x,y,w,h,rotX,rotY,zoom,pan,preset,fog,parts}
+- post {preset | contrast,saturation,temperature,lift,vignette,grain,bloom,chroma,exposure}: presets cinematic night film clean
+- video {src,time}; use {id} (from defs)
+
+## Presets
+`preset: "name"` fills every field you leave out; fields you set win; objects merge.
+Model lighting rigs: moonlit, storm-night, golden-hour, overcast, studio.
+
+## 3D models
+parts: { "<part name>": PartFx } overrides one glTF node:
+- offset [x,y,z], rot [deg], hidden, color, emissive, roughness, metallic
+- surface: masonry | rock | slate | wood | metal | ground | window (procedural, no UVs)
+  + surfaceScale, bump, wear 0..1. window = leaded glass, per-window brightness (needs emissive).
+- texture "file.jpg" (+ normalMap, roughMap, texSize): projected from 3 sides, no UVs
+- glow 0.3..1: an emissive part lights the surfaces around it
+glTF base colour, metallic-roughness, normal, emissive and occlusion maps, UVs and vertex colours are read.
+lights: [{kind:"sun", dir:[x,y,z] toward the light (view space), color, strength, angle, shadow} | {kind:"point", pos, color, strength}]
+fog: {color, density, height, scatter (light shafts), anisotropy}
+env: "studio" | "#rrggbb" | file.hdr; view: agx | filmic | standard; floor: shadow catcher.
+
+## Realism checklist
+Every visible part gets a surface or texture; light from the side or behind plus a weak fill;
+fog with scatter for depth; glow on windows and lamps; no rim light; post preset for the grade.
+
+## Example
+{ "width":1080, "height":1920, "fps":30, "post":{"preset":"night"}, "frames":[[
+  { "t":"model", "src":"castle.glb", "x":0, "y":300, "w":1080, "h":1600, "preset":"moonlit",
+    "parts": { "walls":{"surface":"masonry"}, "roof":{"surface":"slate"}, "windows":{"surface":"window","emissive":"#ff9a48","glow":0.5} } },
+  { "t":"particles", "preset":"rain", "time":2 }
+]]}

@@ -20,6 +20,7 @@
 //! with a mesh is a "part" that a spec can move, rotate, recolour or hide by name.
 
 use crate::ibl::{self, Env};
+use crate::material::{GltfTex, MatExt, Procedural, Sample, Surface, Tex, Triplanar};
 use crate::spec::{Model, PartFx};
 use anyhow::{anyhow, Context, Result};
 use rayon::prelude::*;
@@ -122,6 +123,12 @@ struct Part {
     tris: Vec<[u32; 3]>,
     mat: Material,
     center: V3,
+    /// TEXCOORD_0, COLOR_0 and TANGENT when the file has them (else empty).
+    uv: Vec<[f32; 2]>,
+    col: Vec<[f32; 4]>,
+    tan: Vec<[f32; 4]>,
+    /// Textures and vertex colours from the file.
+    ext: Option<Arc<MatExt>>,
 }
 
 pub struct Mesh {
@@ -135,6 +142,7 @@ static CACHE: LazyLock<RwLock<HashMap<PathBuf, Arc<Mesh>>>> = LazyLock::new(Defa
 /// Forget loaded models (the files may have changed on disk).
 pub fn clear_cache() {
     CACHE.write().unwrap().clear();
+    crate::material::clear_cache();
 }
 
 pub fn load(src: &str) -> Result<Arc<Mesh>> {
@@ -177,20 +185,54 @@ fn read_gltf(path: &std::path::Path) -> Result<Mesh> {
                 };
                 let tris: Vec<[u32; 3]> = idx.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
                 let nrm: Option<Vec<V3>> = reader.read_normals().map(|ns| ns.map(|n| normalize(m4_dir(&m, n))).collect());
-                let pbr = prim.material().pbr_metallic_roughness();
+                let n_v = pos.len();
+                let uv: Vec<[f32; 2]> = reader.read_tex_coords(0).map(|t| t.into_f32().collect()).filter(|v: &Vec<_>| v.len() == n_v).unwrap_or_default();
+                let col: Vec<[f32; 4]> = reader.read_colors(0).map(|c| c.into_rgba_f32().collect()).filter(|v: &Vec<_>| v.len() == n_v).unwrap_or_default();
+                let tan: Vec<[f32; 4]> = reader
+                    .read_tangents()
+                    .map(|t| t.map(|v| { let d = normalize(m4_dir(&m, [v[0], v[1], v[2]])); [d[0], d[1], d[2], v[3]] }).collect())
+                    .filter(|v: &Vec<_>| v.len() == n_v)
+                    .unwrap_or_default();
+                let material = prim.material();
+                let pbr = material.pbr_metallic_roughness();
                 let c = pbr.base_color_factor();
                 let mat = Material {
                     base: [c[0], c[1], c[2]],
                     metallic: pbr.metallic_factor(),
                     roughness: pbr.roughness_factor(),
-                    emissive: prim.material().emissive_factor(),
+                    emissive: material.emissive_factor(),
                 };
-                let (pos, nrm, tris) = match nrm {
-                    Some(n) if n.len() == pos.len() => (pos, n, tris),
-                    _ => flat_normals(&pos, &tris),
+                let mut gt = GltfTex::default();
+                if !uv.is_empty() {
+                    let tex = |t: gltf::texture::Texture, srgb: bool| -> Option<Arc<Tex>> {
+                        match gltf_image(&t, &buffers, path, srgb) {
+                            Ok(x) => Some(x),
+                            Err(e) => {
+                                eprintln!("warn: model {}: texture: {e:#}", path.display());
+                                None
+                            }
+                        }
+                    };
+                    gt.base = pbr.base_color_texture().and_then(|i| tex(i.texture(), true));
+                    gt.mr = pbr.metallic_roughness_texture().and_then(|i| tex(i.texture(), false));
+                    gt.emissive = material.emissive_texture().and_then(|i| tex(i.texture(), true));
+                    gt.normal = material.normal_texture().and_then(|i| tex(i.texture(), false).map(|t| (t, i.scale())));
+                    gt.occlusion = material.occlusion_texture().and_then(|i| tex(i.texture(), false).map(|t| (t, i.strength())));
+                }
+                let ext = MatExt { gltf: gt, vcolor: !col.is_empty(), ..Default::default() };
+                let tan = if tan.is_empty() && ext.gltf.normal.is_some() { gen_tangents(&pos, &uv, &tris) } else { tan };
+                let ext = (ext.needs_uv() || ext.vcolor).then(|| Arc::new(ext));
+                let (pos, nrm, tris, uv, col, tan) = match nrm {
+                    Some(n) if n.len() == n_v => (pos, n, tris, uv, col, tan),
+                    _ => {
+                        let (p, n, t, src) = flat_normals(&pos, &tris);
+                        let gather = |v: &[[f32; 2]]| if v.is_empty() { vec![] } else { src.iter().map(|&i| v[i as usize]).collect() };
+                        let gather4 = |v: &[[f32; 4]]| if v.is_empty() { vec![] } else { src.iter().map(|&i| v[i as usize]).collect() };
+                        (p, n, t, gather(&uv), gather4(&col), gather4(&tan))
+                    }
                 };
                 let center = bbox_center(&pos);
-                parts.push(Part { name: name.clone(), pos, nrm, tris, mat, center });
+                parts.push(Part { name: name.clone(), pos, nrm, tris, mat, center, uv, col, tan, ext });
             }
         }
         for c in node.children() {
@@ -218,20 +260,69 @@ fn bbox_center(pts: &[V3]) -> V3 {
     mul(add(lo, hi), 0.5)
 }
 
-/// Split vertices so each triangle gets its face normal.
-fn flat_normals(pos: &[V3], tris: &[[u32; 3]]) -> (Vec<V3>, Vec<V3>, Vec<[u32; 3]>) {
+/// Split vertices so each triangle gets its face normal. Also returns, per new
+/// vertex, the source vertex it came from (to carry UVs and colours along).
+fn flat_normals(pos: &[V3], tris: &[[u32; 3]]) -> (Vec<V3>, Vec<V3>, Vec<[u32; 3]>, Vec<u32>) {
     let mut p = Vec::with_capacity(tris.len() * 3);
     let mut n = Vec::with_capacity(tris.len() * 3);
     let mut t = Vec::with_capacity(tris.len());
+    let mut src = Vec::with_capacity(tris.len() * 3);
     for tri in tris {
         let [a, b, c] = tri.map(|i| pos[i as usize]);
         let fnrm = normalize(cross(sub(b, a), sub(c, a)));
         let base = p.len() as u32;
         p.extend([a, b, c]);
         n.extend([fnrm; 3]);
+        src.extend(*tri);
         t.push([base, base + 1, base + 2]);
     }
-    (p, n, t)
+    (p, n, t, src)
+}
+
+/// Per-vertex tangents from UV gradients (accumulated per triangle), for normal maps
+/// in files that do not store TANGENT.
+fn gen_tangents(pos: &[V3], uv: &[[f32; 2]], tris: &[[u32; 3]]) -> Vec<[f32; 4]> {
+    let mut t = vec![[0.0f32; 3]; pos.len()];
+    let mut b = vec![[0.0f32; 3]; pos.len()];
+    for tri in tris {
+        let [i0, i1, i2] = tri.map(|i| i as usize);
+        let (e1, e2) = (sub(pos[i1], pos[i0]), sub(pos[i2], pos[i0]));
+        let (d1, d2) = ([uv[i1][0] - uv[i0][0], uv[i1][1] - uv[i0][1]], [uv[i2][0] - uv[i0][0], uv[i2][1] - uv[i0][1]]);
+        let det = d1[0] * d2[1] - d2[0] * d1[1];
+        if det.abs() < 1e-12 {
+            continue;
+        }
+        let r = 1.0 / det;
+        let tt = mul(sub(mul(e1, d2[1]), mul(e2, d1[1])), r);
+        let bb = mul(sub(mul(e2, d1[0]), mul(e1, d2[0])), r);
+        for i in [i0, i1, i2] {
+            t[i] = add(t[i], tt);
+            b[i] = add(b[i], bb);
+        }
+    }
+    t.iter().zip(&b).map(|(tt, bb)| {
+        let tn = normalize(*tt);
+        [tn[0], tn[1], tn[2], if dot(cross(tn, normalize(*bb)), [0.0, 0.0, 1.0]) < 0.0 { -1.0 } else { 1.0 }]
+    }).collect()
+}
+
+/// Decode a glTF texture's image (embedded buffer view, data URI or file next to the model).
+fn gltf_image(t: &gltf::texture::Texture, buffers: &[gltf::buffer::Data], path: &std::path::Path, srgb: bool) -> Result<Arc<Tex>> {
+    match t.source().source() {
+        gltf::image::Source::View { view, .. } => {
+            let buf = buffers.get(view.buffer().index()).ok_or_else(|| anyhow!("missing buffer"))?;
+            let bytes = &buf.0[view.offset()..view.offset() + view.length()];
+            Ok(Arc::new(Tex::decode(bytes, srgb)?))
+        }
+        gltf::image::Source::Uri { uri, .. } => {
+            if uri.starts_with("data:") {
+                crate::material::load_file(uri, srgb)
+            } else {
+                let p = path.parent().unwrap_or(std::path::Path::new(".")).join(uri);
+                crate::material::load_file(&p.to_string_lossy(), srgb)
+            }
+        }
+    }
 }
 
 
@@ -406,6 +497,23 @@ pub(crate) struct Scene {
     pub tris: Vec<[u32; 3]>,
     pub tri_mat: Vec<u8>,
     pub mats: Vec<Material>,
+    /// Surface detail per material (textures, procedural surface); None = plain PBR.
+    pub mat_ext: Vec<Option<Arc<MatExt>>>,
+    /// Object → view rotation per material (its part's), for detail normals.
+    pub mat_rot: Vec<R3>,
+    /// Per-vertex object-space data, only when some material has detail.
+    pub attrs: Option<Attrs>,
+    /// View units per object unit.
+    pub obj_scale: f32,
+}
+
+#[derive(Default)]
+pub(crate) struct Attrs {
+    pub opos: Vec<V3>,
+    pub onrm: Vec<V3>,
+    pub uv: Vec<[f32; 2]>,
+    pub col: Vec<[f32; 4]>,
+    pub tan: Vec<[f32; 4]>,
 }
 
 const EMPTY: u8 = u8::MAX;
@@ -501,6 +609,18 @@ impl ShadowMap {
         Some(ShadowMap { l, u, v, u0, v0, texel, res, depth, max_d: hi[2], tan_half })
     }
 
+    /// 1 when `p` sees the sun, else 0 (one tap; for fog, where many steps average out).
+    fn lit_hard(&self, p: V3) -> f32 {
+        let x = (dot(p, self.u) - self.u0) / self.texel;
+        let y = (dot(p, self.v) - self.v0) / self.texel;
+        let d = dot(p, self.l);
+        if d >= self.max_d || self.at(x, y) <= d + self.texel * 1.5 {
+            1.0
+        } else {
+            0.0
+        }
+    }
+
     fn at(&self, x: f32, y: f32) -> f32 {
         if x < 0.0 || y < 0.0 {
             return f32::MIN;
@@ -562,6 +682,86 @@ struct Sun {
 pub(crate) struct PointLight {
     pub p: V3,
     pub e: V3,
+    /// Casts shadows (a cube shadow map).
+    pub shadow: bool,
+    /// Emits only into the hemisphere around this direction (glowing surfaces).
+    pub hemi: Option<V3>,
+}
+
+/// Omnidirectional shadow map of a point light: six 90° depth maps holding the
+/// distance to the nearest surface, looked up with a small PCF kernel.
+struct CubeShadow {
+    p: V3,
+    res: usize,
+    /// Per face: distance from the light, MAX = nothing.
+    faces: Vec<Vec<f32>>,
+    bias: f32,
+}
+
+/// Face index and (u, v) in [-1, 1] for direction `d`.
+fn cube_face(d: V3) -> (usize, f32, f32) {
+    let a = d.map(f32::abs);
+    if a[0] >= a[1] && a[0] >= a[2] {
+        if d[0] > 0.0 { (0, -d[2] / a[0], -d[1] / a[0]) } else { (1, d[2] / a[0], -d[1] / a[0]) }
+    } else if a[1] >= a[2] {
+        if d[1] > 0.0 { (2, d[0] / a[1], d[2] / a[1]) } else { (3, d[0] / a[1], -d[2] / a[1]) }
+    } else if d[2] > 0.0 {
+        (4, d[0] / a[2], -d[1] / a[2])
+    } else {
+        (5, -d[0] / a[2], -d[1] / a[2])
+    }
+}
+
+impl CubeShadow {
+    fn build(p: V3, scene: &Scene, res: usize, unit: f32) -> CubeShadow {
+        let mut faces = vec![vec![f32::MAX; res * res]; 6];
+        let rf = res as f32;
+        // Rasterise each triangle into every face it touches by sampling its interior
+        // densely enough for the face resolution (simple and robust at cube seams).
+        for t in &scene.tris {
+            let [a, b, c] = t.map(|i| sub(scene.pos[i as usize], p));
+            let (la, lb, lc) = (dot(a, a).sqrt(), dot(b, b).sqrt(), dot(c, c).sqrt());
+            let near = la.min(lb).min(lc).max(1e-4);
+            let edge = dot(sub(b, a), sub(b, a)).sqrt().max(dot(sub(c, a), sub(c, a)).sqrt()).max(dot(sub(c, b), sub(c, b)).sqrt());
+            // Angular size in texels: steps across the triangle.
+            let n = ((edge / near) * rf * 0.6).ceil().clamp(1.0, 256.0) as usize;
+            for i in 0..=n {
+                for j in 0..=(n - i) {
+                    let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                    let q = add(add(mul(a, 1.0 - u - v), mul(b, u)), mul(c, v));
+                    let d = dot(q, q).sqrt();
+                    let (f, x, y) = cube_face(q);
+                    let px = (((x * 0.5 + 0.5) * rf) as usize).min(res - 1);
+                    let py = (((y * 0.5 + 0.5) * rf) as usize).min(res - 1);
+                    let cell = &mut faces[f][py * res + px];
+                    if d < *cell {
+                        *cell = d;
+                    }
+                }
+            }
+        }
+        CubeShadow { p, res, faces, bias: unit * 0.02 }
+    }
+
+    /// Fraction of the light reaching `q` (PCF over 3x3 texels).
+    fn visibility(&self, q: V3) -> f32 {
+        let d = sub(q, self.p);
+        let dist = dot(d, d).sqrt();
+        let (f, x, y) = cube_face(d);
+        let rf = self.res as f32;
+        let (cx, cy) = ((x * 0.5 + 0.5) * rf, (y * 0.5 + 0.5) * rf);
+        let mut lit = 0;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let px = ((cx + ox as f32) as i64).clamp(0, self.res as i64 - 1) as usize;
+                let py = ((cy + oy as f32) as i64).clamp(0, self.res as i64 - 1) as usize;
+                if self.faces[f][py * self.res + px] + self.bias * (1.0 + dist) >= dist {
+                    lit += 1;
+                }
+            }
+        }
+        lit as f32 / 9.0
+    }
 }
 
 struct Lighting<'a> {
@@ -570,6 +770,7 @@ struct Lighting<'a> {
     env_rot: (f32, f32),
     suns: Vec<Sun>,
     points: Vec<PointLight>,
+    point_shadows: Vec<Option<CubeShadow>>,
     rim: Option<(V3, f32)>,
     unit: f32,
     /// Very soft shadow from straight above: how much sky a floor point sees.
@@ -635,15 +836,70 @@ impl Lighting<'_> {
             let v = if i < MAX_SUNS { vis[i] } else { 1.0 };
             direct(sun.l, sun.e, (a + sun.tan_half * 0.5).min(1.0), v);
         }
-        for pt in &self.points {
+        for (i, pt) in self.points.iter().enumerate() {
             let d = sub(pt.p, p);
             let d2 = dot(d, d) / (self.unit * self.unit);
-            direct(normalize(d), mul(pt.e, 1.0 / d2.max(0.01)), a, 1.0);
+            let l = normalize(d);
+            let mut k = 1.0 / d2.max(if pt.hemi.is_some() { 0.04 } else { 0.01 });
+            if let Some(h) = pt.hemi {
+                // Glow lights are small: past where they add under 1% of their power, skip.
+                if d2 > 100.0 * (pt.e[0] + pt.e[1] + pt.e[2]) {
+                    continue;
+                }
+                // Cosine emitter: brightest straight out of the glowing surface.
+                k *= (-dot(h, l)).max(0.0);
+                if k <= 1e-5 {
+                    continue;
+                }
+            }
+            let vis = match self.point_shadows.get(i) {
+                Some(Some(cs)) if dot(n, l) > 0.0 => cs.visibility(add(p, mul(n, self.unit * 0.01))),
+                _ => 1.0,
+            };
+            direct(l, mul(pt.e, k), a, vis);
         }
         if let Some((rim, strength)) = self.rim {
             c = add(c, mul(rim, strength * (1.0 - nv).powi(5)));
         }
         add(c, m.emissive)
+    }
+
+    /// Light the fog adds along the ray `dir` (unit, from the camera) up to distance
+    /// `end`, and how much of what lies behind gets through: (transmittance, radiance).
+    fn fog_ray(&self, fog: &Fog, dir: V3, end: f32, noise: f32) -> (f32, V3) {
+        let len = end - fog.near;
+        if len <= 0.0 {
+            return (1.0, [0.0; 3]);
+        }
+        if fog.scatter <= 0.0 && fog.half <= 0.0 {
+            let t = (-fog.sigma * len).exp();
+            return (t, mul(fog.color, 1.0 - t));
+        }
+        const STEPS: usize = 24;
+        let ds = len / STEPS as f32;
+        let (mut t, mut l) = (1.0f32, [0.0f32; 3]);
+        // Henyey-Greenstein phase (1 = isotropic): fog glows toward the light.
+        // Capped at 4x isotropic so haze toward the light glows without blowing out.
+        let phase = |cos: f32| ((1.0 - fog.g * fog.g) / (1.0 + fog.g * fog.g - 2.0 * fog.g * cos).max(1e-4).powf(1.5)).min(4.0);
+        let sun_phase: Vec<f32> = self.suns.iter().map(|s| phase(dot(s.l, dir))).collect();
+        for i in 0..STEPS {
+            let q = mul(dir, fog.near + (i as f32 + noise) * ds);
+            let dens = fog.density(q);
+            if dens <= 0.0 {
+                continue;
+            }
+            let mut src = fog.color;
+            if fog.scatter > 0.0 {
+                for (k, sun) in self.suns.iter().enumerate() {
+                    let vis = sun.shadow.as_ref().map(|sm| sm.lit_hard(q)).unwrap_or(1.0);
+                    src = add(src, mul(sun.e, vis * sun_phase[k] * fog.scatter * 0.1));
+                }
+            }
+            let step_t = (-dens * ds).exp();
+            l = add(l, mul(src, t * (1.0 - step_t)));
+            t *= step_t;
+        }
+        (t, l)
     }
 
     /// Shadow darkness (0 = fully lit) a shadow catcher shows at `p`.
@@ -769,15 +1025,65 @@ pub(crate) struct Prepared {
     pub exposure: f32,
     /// Sky occlusion for the shadow catcher.
     pub sky: bool,
+    /// The part of the output that is on the canvas, `[x0, y0, x1, y1)`; None = all.
+    pub visible: Option<[u32; 4]>,
+    pub fog: Option<Fog>,
+}
+
+/// Fog in view space, ready to march.
+#[derive(Clone)]
+pub(crate) struct Fog {
+    /// Linear colour of light the fog scatters from the world (ambient).
+    pub color: V3,
+    /// Extinction per view unit.
+    pub sigma: f32,
+    /// Fog starts at this distance from the camera.
+    pub near: f32,
+    /// Background rays end here (behind the model).
+    pub far: f32,
+    /// World up in view space, the height reference (view space) and half-height distance.
+    pub up: V3,
+    pub base: V3,
+    pub half: f32,
+    pub scatter: f32,
+    pub g: f32,
+}
+
+impl Fog {
+    fn density(&self, q: V3) -> f32 {
+        if self.half <= 0.0 {
+            return self.sigma;
+        }
+        let h = dot(sub(q, self.base), self.up).max(0.0);
+        self.sigma * (-h / self.half * std::f32::consts::LN_2).exp()
+    }
 }
 
 impl Prepared {
+    /// Uses something only the CPU backend draws.
+    pub fn needs_cpu(&self) -> bool {
+        self.scene.attrs.is_some() || self.fog.is_some() || self.points.iter().any(|p| p.shadow || p.hemi.is_some())
+    }
+
     /// The part of the output that can hold anything: the screen box of every vertex
     /// (and of the floor disc, when there is one), as `[x0, y0, x1, y1)` output pixels.
     /// Everything outside it renders transparent, so backends only need to shade
     /// inside. `None` = the whole output (a vertex behind the camera, or the box
     /// covers nearly all of it anyway).
     pub fn crop(&self) -> Option<[u32; 4]> {
+        // Fog fills the whole box, not just the model's silhouette.
+        let b = if self.fog.is_some() { None } else { self.model_box() };
+        match (b, self.visible) {
+            (b, None) => b,
+            (None, Some(v)) => Some(v),
+            (Some(b), Some(v)) => {
+                let o = [b[0].max(v[0]), b[1].max(v[1]), b[2].min(v[2]), b[3].min(v[3])];
+                Some(if o[2] <= o[0] || o[3] <= o[1] { [0, 0, 0, 0] } else { o })
+            }
+        }
+    }
+
+    fn model_box(&self) -> Option<[u32; 4]> {
         let (wf, hf) = (self.dev_w as f32, self.dev_h as f32);
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         let mut add = |p: V3| -> bool {
@@ -817,10 +1123,16 @@ impl Prepared {
 
 /// Render `m` into a `dev_w` × `dev_h` premultiplied RGBA pixmap, on the GPU when
 /// one is available (see `crate::gpu`), else on the CPU. Both give the same image.
-pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
+pub fn render(m: &Model, dev_w: u32, dev_h: u32, visible: Option<[u32; 4]>) -> Result<Pixmap> {
     let t0 = std::time::Instant::now();
-    let p = prepare(m, dev_w, dev_h)?;
+    let mut p = prepare(m, dev_w, dev_h)?;
+    p.visible = visible;
     crate::render::prof("3d:prepare", t0);
+    // The GPU backend draws plain PBR materials; surface detail and the newer lighting
+    // features are CPU-only for now, so those frames render there.
+    if p.needs_cpu() {
+        return render_cpu(&p);
+    }
     if let Some(gpu) = crate::gpu::get() {
         let t1 = std::time::Instant::now();
         let mut g = gpu.lock().unwrap_or_else(|e| e.into_inner());
@@ -837,6 +1149,105 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
         }
     }
     render_cpu(&p)
+}
+
+/// Glowing parts (`glow` > 0) become clusters of small hemispherical point lights, one
+/// per patch of their surface, so lit windows throw light on the stone around them.
+fn glow_lights(scene: &Scene, glows: &[(usize, f32)], unit: f32) -> Vec<PointLight> {
+    let mut out: Vec<(f32, PointLight)> = vec![];
+    let cell = unit * 0.12;
+    for &(mi, k) in glows {
+        let em = scene.mats[mi].emissive;
+        if em.iter().all(|v| *v <= 0.0) {
+            continue;
+        }
+        // Accumulate area-weighted centroid and normal per grid cell. Cells are keyed in
+        // object space (stable while the camera moves) and kept in a sorted map so the
+        // same lights come out every frame.
+        let mut cells: std::collections::BTreeMap<(i32, i32, i32), (V3, V3, f32)> = Default::default();
+        let ocell = cell / scene.obj_scale;
+        for (ti, t) in scene.tris.iter().enumerate() {
+            if scene.tri_mat[ti] as usize != mi {
+                continue;
+            }
+            let [a, b, c] = t.map(|i| scene.pos[i as usize]);
+            let cr = cross(sub(b, a), sub(c, a));
+            let area = dot(cr, cr).sqrt() * 0.5;
+            if area <= 0.0 {
+                continue;
+            }
+            let ctr = mul(add(add(a, b), c), 1.0 / 3.0);
+            // Object-space key, and the window's own brightness when the mesh tags it
+            // (vertex colour red, as `surface: "window"` reads it): dark windows emit less.
+            let (key_p, bright) = match &scene.attrs {
+                Some(at) => {
+                    let [i, j, k] = t.map(|i| i as usize);
+                    let o = mul(add(add(at.opos[i], at.opos[j]), at.opos[k]), 1.0 / 3.0);
+                    let tagged = at.col[i][0] < 0.999 || at.col[i][1] < 0.999;
+                    (mul(o, 1.0 / ocell), if tagged { (at.col[i][0] * 1.3).max(0.06) } else { 1.0 })
+                }
+                None => (mul(ctr, 1.0 / cell), 1.0),
+            };
+            let key = (key_p[0].floor() as i32, key_p[1].floor() as i32, key_p[2].floor() as i32);
+            let w = area * bright;
+            let e = cells.entry(key).or_insert(([0.0; 3], [0.0; 3], 0.0));
+            e.0 = add(e.0, mul(ctr, w));
+            e.1 = add(e.1, mul(normalize(cr), w));
+            e.2 += w;
+        }
+        for (sum_p, sum_n, area) in cells.into_values() {
+            let n = normalize(sum_n);
+            let p = add(mul(sum_p, 1.0 / area), mul(n, unit * 0.03));
+            // Lambertian emitter: radiant intensity ~ radiance x area / pi, in units of
+            // the model radius (the point-light falloff is per radius squared).
+            let power = k * area / (unit * unit) * 12.0;
+            let e = mul(em, power);
+            out.push((power * (em[0] + em[1] + em[2]), PointLight { p, e, shadow: false, hemi: Some(n) }));
+        }
+    }
+    // Stable sort: ties keep the cells' sorted order, so the kept set does not flicker.
+    out.sort_by(|a, b| b.0.total_cmp(&a.0));
+    out.into_iter().take(MAX_GLOW_LIGHTS).map(|x| x.1).collect()
+}
+
+/// A part's surface detail: the file's textures plus the spec's `surface` / `texture`.
+fn part_ext(part: &Part, pfx: Option<&PartFx>) -> Option<Arc<MatExt>> {
+    let Some(p) = pfx.filter(|p| p.surface.is_some() || p.texture.is_some()) else { return part.ext.clone() };
+    let mut ext = MatExt { vcolor: part.ext.as_ref().is_some_and(|e| e.vcolor), ..Default::default() };
+    if let Some(e) = &part.ext {
+        ext.gltf = GltfTex { base: e.gltf.base.clone(), mr: e.gltf.mr.clone(), normal: e.gltf.normal.clone(), emissive: e.gltf.emissive.clone(), occlusion: e.gltf.occlusion.clone() };
+    }
+    if let Some(name) = &p.surface {
+        match Surface::parse(name) {
+            Some(kind) => ext.proc_ = Some(Procedural { kind, scale: p.surface_scale.unwrap_or(1.0), bump: p.bump.unwrap_or(1.0), wear: p.wear.unwrap_or(0.5) }),
+            None => warn_once(&format!("unknown surface \"{name}\" (masonry, rock, slate, wood, metal, ground, window)")),
+        }
+    }
+    if let Some(src) = &p.texture {
+        let load = |s: &str, srgb: bool| match crate::material::load_file(s, srgb) {
+            Ok(t) => Some(t),
+            Err(e) => {
+                warn_once(&format!("texture {s}: {e:#}"));
+                None
+            }
+        };
+        if let Some(albedo) = load(src, true) {
+            ext.tri = Some(Triplanar {
+                albedo,
+                normal: p.normal_map.as_deref().and_then(|s| load(s, false)),
+                rough: p.rough_map.as_deref().and_then(|s| load(s, false)),
+                size: p.tex_size.unwrap_or(1.0),
+            });
+        }
+    }
+    Some(Arc::new(ext))
+}
+
+fn warn_once(msg: &str) {
+    static SEEN: LazyLock<Mutex<std::collections::HashSet<String>>> = LazyLock::new(Default::default);
+    if SEEN.lock().unwrap().insert(msg.to_string()) {
+        eprintln!("warn: {msg}");
+    }
 }
 
 fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
@@ -856,8 +1267,12 @@ fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
     let center = [m.pan[0] * mesh.radius, m.pan[1] * mesh.radius, -dist];
 
     // Parts into view space.
-    let mut scene = Scene { pos: vec![], nrm: vec![], tris: vec![], tri_mat: vec![], mats: vec![] };
-    for part in &mesh.parts {
+    let mut scene = Scene { pos: vec![], nrm: vec![], tris: vec![], tri_mat: vec![], mats: vec![], mat_ext: vec![], mat_rot: vec![], attrs: None, obj_scale: scale };
+    let exts: Vec<Option<Arc<MatExt>>> = mesh.parts.iter().map(|part| part_ext(part, m.parts.get(&part.name))).collect();
+    let detail = exts.iter().any(Option::is_some);
+    let mut attrs = Attrs::default();
+    let mut glows: Vec<(usize, f32)> = vec![];
+    for (pi, part) in mesh.parts.iter().enumerate() {
         let pfx: Option<&PartFx> = m.parts.get(&part.name);
         if pfx.is_some_and(|p| p.hidden) || scene.mats.len() >= MAX_PARTS {
             continue;
@@ -882,7 +1297,20 @@ fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
         let rot = rot_mul(&global, &local);
         let base = scene.pos.len() as u32;
         let mi = scene.mats.len() as u8;
+        if let Some(g) = pfx.and_then(|p| p.glow).filter(|g| *g > 0.0) {
+            glows.push((mi as usize, g));
+        }
         scene.mats.push(mat);
+        scene.mat_ext.push(exts[pi].clone());
+        scene.mat_rot.push(rot);
+        if detail {
+            let n = part.pos.len();
+            attrs.opos.extend(&part.pos);
+            attrs.onrm.extend(&part.nrm);
+            attrs.uv.extend(if part.uv.len() == n { part.uv.clone() } else { vec![[0.0; 2]; n] });
+            attrs.col.extend(if part.col.len() == n { part.col.clone() } else { vec![[1.0; 4]; n] });
+            attrs.tan.extend(if part.tan.len() == n { part.tan.clone() } else { vec![[0.0; 4]; n] });
+        }
         for p in &part.pos {
             let pl = add(add(rot_apply(&local, sub(*p, part.center)), part.center), offset);
             scene.pos.push(add(mul(rot_apply(&global, sub(pl, mesh.center)), scale), center));
@@ -893,6 +1321,11 @@ fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
             scene.tri_mat.push(mi);
         }
     }
+
+    if detail {
+        scene.attrs = Some(attrs);
+    }
+    let glow_lights = glow_lights(&scene, &glows, unit);
 
     // Lights.
     let default_sun = crate::spec::Light {
@@ -909,9 +1342,14 @@ fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
     let mut points = vec![];
     for l in &lights {
         let e = mul(l.color.as_deref().map(hex_linear).unwrap_or([1.0; 3]), l.strength);
+        // A light at zero strength (a lightning flash between strikes) adds nothing:
+        // skip its shadow map and its shading.
+        if l.strength <= 0.0 {
+            continue;
+        }
         if l.kind == "point" {
             let p = l.pos.unwrap_or([-1.5, 2.0, 2.0]);
-            points.push(PointLight { p: add(center, mul(p, unit)), e });
+            points.push(PointLight { p: add(center, mul(p, unit)), e, shadow: l.shadow && m.shadows, hemi: None });
         } else {
             let dir = normalize(l.dir.unwrap_or([-0.45, 0.75, 0.5]));
             let tan_half = (l.angle.clamp(0.0, 90.0) * 0.5).to_radians().tan();
@@ -919,6 +1357,7 @@ fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
             suns.push(SunSpec { l: dir, e, tan_half, shadow });
         }
     }
+    points.extend(glow_lights);
     let rot_r = m.env_rot.to_radians();
     Ok(Prepared {
         scene,
@@ -942,11 +1381,27 @@ fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
         view: parse_view(&m.view),
         exposure: m.exposure,
         sky: m.floor.is_some() && m.shadows,
+        visible: None,
+        fog: m.fog.as_ref().filter(|f| f.density > 0.0).map(|fg| Fog {
+            color: hex_linear(&fg.color),
+            sigma: fg.density / unit,
+            near: (dist - unit + fg.start * unit).max(0.0),
+            far: dist + unit * 1.5,
+            up: rot_apply(&global, [0.0, 1.0, 0.0]),
+            base: sub(center, mul(rot_apply(&global, [0.0, 1.0, 0.0]), unit)),
+            half: fg.height * unit,
+            scatter: fg.scatter.max(0.0),
+            g: fg.anisotropy.clamp(-0.9, 0.9),
+        }),
     })
 }
 
 /// Shadow-map resolution for suns, and for the shadow catcher's sky occlusion.
 pub(crate) const SUN_MAP: usize = 1536;
+/// Cube shadow face resolution for point lights.
+const CUBE_MAP: usize = 384;
+/// Most lights a glowing part is split into.
+const MAX_GLOW_LIGHTS: usize = 48;
 pub(crate) const SKY_MAP: usize = 160;
 /// The sky occluder: a wide cone (about 100°) standing in for the upper hemisphere.
 pub(crate) const SKY_TAN_HALF: f32 = 1.2;
@@ -956,6 +1411,7 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
     let (ss, dev_w, dev_h, f, aspect, dist, unit, center) = (pr.ss, pr.dev_w, pr.dev_h, pr.f, pr.aspect, pr.dist, pr.unit, pr.center);
     let (w, h) = (dev_w * ss, dev_h * ss);
     let (wf, hf) = (w as f32, h as f32);
+    let t_sh = std::time::Instant::now();
     let suns = pr
         .suns
         .iter()
@@ -967,10 +1423,13 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
         env_rot: pr.env_rot,
         suns,
         points: pr.points.clone(),
+        point_shadows: pr.points.iter().map(|pt| pt.shadow.then(|| CubeShadow::build(pt.p, scene, CUBE_MAP, unit))).collect(),
         rim: pr.rim,
         unit,
         sky: if pr.sky { ShadowMap::build([0.0, 1.0, 0.0], SKY_TAN_HALF, scene, SKY_MAP) } else { None },
     };
+    crate::render::prof("3d:cpu-shadowmaps", t_sh);
+    let t_gb = std::time::Instant::now();
     // 3. G-buffer.
     let n = w * h;
     let mut iz_buf = vec![0.0f32; n]; // 1/depth: larger = closer; 0 = empty
@@ -987,6 +1446,25 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
             [(x * 0.5 + 0.5) * wf, (0.5 - y * 0.5) * hf, iz]
         })
         .collect();
+    // Rasterise only around what will be shaded (plus a margin that SSAO samples read).
+    let (gx0, gy0, gx1, gy1) = match pr.visible {
+        Some(v) => {
+            let m: u32 = 32;
+            (
+                (v[0].saturating_sub(m) as usize * ss) as f32,
+                (v[1].saturating_sub(m) as usize * ss) as f32,
+                (((v[2] + m) as usize).min(dev_w) * ss) as f32 - 1.0,
+                (((v[3] + m) as usize).min(dev_h) * ss) as f32 - 1.0,
+            )
+        }
+        None => (0.0, 0.0, wf - 1.0, hf - 1.0),
+    };
+    // Surface detail needs, per sample, which triangle it hit and where (barycentrics),
+    // and per triangle how much UV space a device pixel covers (texture mip level).
+    let detail = scene.attrs.is_some();
+    let mut tri_buf = if detail { vec![u32::MAX; n] } else { vec![] };
+    let mut bary_buf = if detail { vec![[0.0f32; 2]; n] } else { vec![] };
+    let mut tri_lod = if detail { vec![0.0f32; scene.tris.len()] } else { vec![] };
     for (ti, t) in scene.tris.iter().enumerate() {
         let [a, b, c] = t.map(|i| i as usize);
         if scene.pos[a][2] > -near || scene.pos[b][2] > -near || scene.pos[c][2] > -near {
@@ -999,15 +1477,21 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
             continue;
         }
         let inv_area = 1.0 / area;
-        let x0 = pa[0].min(pb[0]).min(pc[0]).floor().max(0.0) as i32;
-        let x1 = pa[0].max(pb[0]).max(pc[0]).ceil().min(wf - 1.0) as i32;
-        let y0 = pa[1].min(pb[1]).min(pc[1]).floor().max(0.0) as i32;
-        let y1 = pa[1].max(pb[1]).max(pc[1]).ceil().min(hf - 1.0) as i32;
+        let x0 = pa[0].min(pb[0]).min(pc[0]).floor().max(gx0) as i32;
+        let x1 = pa[0].max(pb[0]).max(pc[0]).ceil().min(gx1) as i32;
+        let y0 = pa[1].min(pb[1]).min(pc[1]).floor().max(gy0) as i32;
+        let y1 = pa[1].max(pb[1]).max(pc[1]).ceil().min(gy1) as i32;
         if x1 < x0 || y1 < y0 {
             continue;
         }
         let (na, nb, nc) = (scene.nrm[a], scene.nrm[b], scene.nrm[c]);
         let mi = scene.tri_mat[ti];
+        if let Some(at) = &scene.attrs {
+            let (ua, ub, uc) = (at.uv[a], at.uv[b], at.uv[c]);
+            let uv_area = ((ub[0] - ua[0]) * (uc[1] - ua[1]) - (ub[1] - ua[1]) * (uc[0] - ua[0])).abs() * 0.5;
+            let px_area = (area.abs() * 0.5 / (ss * ss) as f32).max(1e-6);
+            tri_lod[ti] = 0.5 * (uv_area.max(1e-12) / px_area).log2();
+        }
         for py in y0..=y1 {
             let sy = py as f32 + 0.5;
             for px in x0..=x1 {
@@ -1028,10 +1512,16 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
                 let (q0, q1, q2) = (w0 * pa[2] / iz, w1 * pb[2] / iz, w2 * pc[2] / iz);
                 nrm_buf[k] = oct_encode(normalize(add(add(mul(na, q0), mul(nb, q1)), mul(nc, q2))));
                 mat_buf[k] = mi;
+                if detail {
+                    tri_buf[k] = ti as u32;
+                    bary_buf[k] = [q0, q1];
+                }
             }
         }
     }
 
+    crate::render::prof("3d:cpu-gbuffer", t_gb);
+    let t_sd = std::time::Instant::now();
     // 4-6. Light every sample, view-transform, downsample.
     let ssao = Ssao {
         iz: &iz_buf,
@@ -1042,6 +1532,32 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
         radius: pr.ao_radius,
         strength: pr.ao_strength,
         kernel: Ssao::new_kernel(),
+    };
+    // The material at G-buffer sample `k` (view-space point `p`, geometric normal `nn`),
+    // with its detail applied: (material, shading normal, extra occlusion).
+    let foot_k = 2.0 * ss as f32 / (f * hf) / scene.obj_scale;
+    let surface = |k: usize, p: V3, nn: V3| -> (Material, V3, f32) {
+        let mi = mat_buf[k] as usize;
+        let m = scene.mats[mi];
+        let (Some(at), Some(ext)) = (&scene.attrs, &scene.mat_ext[mi]) else { return (m, nn, 1.0) };
+        let ti = tri_buf[k];
+        if ti == u32::MAX {
+            return (m, nn, 1.0);
+        }
+        let [ia, ib, ic] = scene.tris[ti as usize].map(|i| i as usize);
+        let [q0, q1] = bary_buf[k];
+        let q2 = 1.0 - q0 - q1;
+        let i3 = |v: &[V3]| add(add(mul(v[ia], q0), mul(v[ib], q1)), mul(v[ic], q2));
+        let i2 = |v: &[[f32; 2]]| [v[ia][0] * q0 + v[ib][0] * q1 + v[ic][0] * q2, v[ia][1] * q0 + v[ib][1] * q1 + v[ic][1] * q2];
+        let i4 = |v: &[[f32; 4]]| std::array::from_fn(|j| v[ia][j] * q0 + v[ib][j] * q1 + v[ic][j] * q2);
+        let sample = Sample { opos: i3(&at.opos), onrm: normalize(i3(&at.onrm)), uv: i2(&at.uv), uv_lod: tri_lod[ti as usize], col: i4(&at.col), tan: i4(&at.tan), foot: -p[2] * foot_k };
+        let e = ext.eval(&sample, m.base, m.roughness, m.metallic, m.emissive);
+        let mut n = normalize(rot_apply(&scene.mat_rot[mi], e.onrm));
+        // Keep the detail normal on the visible side of the geometric one.
+        if dot(n, nn) < 0.05 {
+            n = nn;
+        }
+        (Material { base: e.base, metallic: e.metallic, roughness: e.roughness, emissive: e.emissive }, n, e.ao)
     };
     let floor = pr.floor;
     let view = pr.view;
@@ -1060,6 +1576,45 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
             // output pixel (at its first sample of each kind) and reuse.
             let mut cached: Option<(f32, [f32; MAX_SUNS])> = None;
             let mut floor_alpha: Option<f32> = None;
+            let mut fog_hit: Option<(f32, V3)> = None;
+            let mut fog_bg: Option<(f32, V3)> = None;
+            // Interior pixels (every sample on one material with nearly the same normal)
+            // are shaded once: lighting barely varies inside a pixel, so supersampling
+            // only pays at silhouettes, creases and material edges.
+            if let Some((k, nn)) = uniform_pixel(&mat_buf, &nrm_buf, &iz_buf, x, y, ss, w) {
+                // The shadow-catcher floor can cover part of a pixel in front of the model.
+                let floor_in_front = floor.is_some_and(|(fy, _, _)| {
+                    fy < 0.0
+                        && (0..ss * ss).any(|s| {
+                            let (gx, gy) = (x * ss + s % ss, y * ss + s / ss);
+                            let ry = (1.0 - (gy as f32 + 0.5) / hf * 2.0) / f;
+                            let kk = gy * w + gx;
+                            ry < 0.0 && fy / ry < 1.0 / iz_buf[kk]
+                        })
+                });
+                if !floor_in_front {
+                    let (gx, gy) = (k % w, k / w);
+                    let noise = ign(gx as f32, gy as f32);
+                    let ndc_x = (gx as f32 + 0.5) / wf * 2.0 - 1.0;
+                    let ndc_y = 1.0 - (gy as f32 + 0.5) / hf * 2.0;
+                    let p = mul([ndc_x * aspect / f, ndc_y / f, -1.0], 1.0 / iz_buf[k]);
+                    let ao = ssao.visibility(p, nn, noise);
+                    let vis = lighting.sun_vis(p, nn, noise);
+                    let (mat, sn, ao2) = surface(k, p, nn);
+                    let mut c = lighting.shade(p, sn, &mat, ao * ao2, &vis);
+                    if let Some(fg) = &pr.fog {
+                        let (t, l) = lighting.fog_ray(fg, normalize(p), dot(p, p).sqrt(), noise);
+                        c = add(mul(c, t), l);
+                    }
+                    let d = display(mul(c, exposure), view);
+                    let o = x * 4;
+                    row[o] = (d[0] * 255.0 + 0.5) as u8;
+                    row[o + 1] = (d[1] * 255.0 + 0.5) as u8;
+                    row[o + 2] = (d[2] * 255.0 + 0.5) as u8;
+                    row[o + 3] = 255;
+                    continue;
+                }
+            }
             for sy in 0..ss {
                 for sx in 0..ss {
                     let (gx, gy) = (x * ss + sx, y * ss + sy);
@@ -1095,12 +1650,28 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
                         let p = mul(ray, model_z);
                         let nn = oct_decode(nrm_buf[k]);
                         let (ao, vis) = *cached.get_or_insert_with(|| (ssao.visibility(p, nn, noise), lighting.sun_vis(p, nn, noise)));
-                        let c = lighting.shade(p, nn, &scene.mats[mat_buf[k] as usize], ao, &vis);
+                        let (mat, sn, ao2) = surface(k, p, nn);
+                        let mut c = lighting.shade(p, sn, &mat, ao * ao2, &vis);
+                        if let Some(fg) = &pr.fog {
+                            let (t, l) = *fog_hit.get_or_insert_with(|| lighting.fog_ray(fg, normalize(p), dot(p, p).sqrt(), noise));
+                            c = add(mul(c, t), l);
+                        }
                         let d = display(mul(c, exposure), view);
                         acc[0] += d[0];
                         acc[1] += d[1];
                         acc[2] += d[2];
                         acc[3] += 1.0;
+                    } else if let Some(fg) = &pr.fog {
+                        // Empty sample: the fog itself, over whatever is behind the model.
+                        let (t, l) = *fog_bg.get_or_insert_with(|| lighting.fog_ray(fg, normalize(ray), fg.far, noise));
+                        let a = (1.0 - t) * edge_fade(x, y, dev_w, dev_h);
+                        if a > 1e-4 {
+                            let d = display(mul(l, exposure / (1.0 - t).max(1e-4)), view);
+                            acc[0] += d[0] * a;
+                            acc[1] += d[1] * a;
+                            acc[2] += d[2] * a;
+                            acc[3] += a;
+                        }
                     }
                 }
             }
@@ -1112,12 +1683,73 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
             row[o + 3] = (acc[3] * inv_n * 255.0 + 0.5).min(255.0) as u8;
         }
     });
+    crate::render::prof("3d:cpu-shade", t_sd);
     Pixmap::from_vec(out, IntSize::from_wh(dev_w as u32, dev_h as u32).ok_or_else(|| anyhow!("model size"))?).ok_or_else(|| anyhow!("model pixmap"))
+}
+
+/// Background fog fades out near the edges of the model's box so the box never shows.
+fn edge_fade(x: usize, y: usize, w: usize, h: usize) -> f32 {
+    let m = 0.08 * w.min(h) as f32;
+    let d = (x as f32 + 0.5).min(w as f32 - x as f32 - 0.5).min(y as f32 + 0.5).min(h as f32 - y as f32 - 0.5);
+    smoothstep(0.0, m, d)
+}
+
+/// When all `ss`×`ss` samples of output pixel (x, y) hit the same material with normals
+/// within about 4° and no depth break, the sample to shade it with.
+fn uniform_pixel(mat: &[u8], nrm: &[[i16; 2]], iz: &[f32], x: usize, y: usize, ss: usize, w: usize) -> Option<(usize, V3)> {
+    if ss == 1 {
+        return None;
+    }
+    let k0 = y * ss * w + x * ss;
+    let m0 = mat[k0];
+    if m0 == EMPTY {
+        return None;
+    }
+    let n0 = oct_decode(nrm[k0]);
+    let (z0, mut zmin, mut zmax) = (iz[k0], iz[k0], iz[k0]);
+    for sy in 0..ss {
+        for sx in 0..ss {
+            let k = (y * ss + sy) * w + x * ss + sx;
+            if mat[k] != m0 || (nrm[k] != nrm[k0] && dot(oct_decode(nrm[k]), n0) < 0.9975) {
+                return None;
+            }
+            zmin = zmin.min(iz[k]);
+            zmax = zmax.max(iz[k]);
+        }
+    }
+    // A depth jump inside the pixel is an occlusion edge even on one material.
+    if (zmax - zmin) > z0 * 0.01 {
+        return None;
+    }
+    // The first sample: where the per-sample path also evaluates shadows and AO.
+    Some((k0, n0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uniform_pixel_detects_edges() {
+        let up = oct_encode([0.0, 0.0, 1.0]);
+        // 2x2 samples, one output pixel.
+        let mat = vec![0u8; 4];
+        let nrm = vec![up; 4];
+        let iz = vec![1.0f32; 4];
+        assert!(uniform_pixel(&mat, &nrm, &iz, 0, 0, 2, 2).is_some());
+        let mut mat2 = mat.clone();
+        mat2[3] = 1;
+        assert!(uniform_pixel(&mat2, &nrm, &iz, 0, 0, 2, 2).is_none(), "material edge");
+        let mut nrm2 = nrm.clone();
+        nrm2[1] = oct_encode(normalize([1.0, 0.0, 1.0]));
+        assert!(uniform_pixel(&mat, &nrm2, &iz, 0, 0, 2, 2).is_none(), "crease");
+        let mut iz2 = iz.clone();
+        iz2[2] = 0.5;
+        assert!(uniform_pixel(&mat, &nrm, &iz2, 0, 0, 2, 2).is_none(), "depth break");
+        let mut mat3 = mat.clone();
+        mat3[0] = EMPTY;
+        assert!(uniform_pixel(&mat3, &nrm, &iz, 0, 0, 2, 2).is_none(), "coverage edge");
+    }
 
     #[test]
     fn euler_identity_and_quarter_turn() {
@@ -1137,7 +1769,8 @@ mod tests {
 
     #[test]
     fn flat_normals_face_outward_for_ccw() {
-        let (_, n, _) = flat_normals(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[[0, 1, 2]]);
+        let (_, n, _, src) = flat_normals(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]], &[[0, 1, 2]]);
+        assert_eq!(src, vec![0, 1, 2]);
         assert_eq!(n[0], [0.0, 0.0, 1.0]);
     }
 

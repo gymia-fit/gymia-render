@@ -16,6 +16,7 @@ mod encoder;
 mod fx;
 mod gpu;
 mod ibl;
+mod material;
 mod model;
 mod particles;
 mod prefix;
@@ -82,6 +83,7 @@ fn parse_args() -> Result<Args> {
                 println!("usage: gymia-render <spec.json> -o out.mp4 [--fonts DIR] [--assets-dir DIR] [--threads N] [--still N | --stills a,b] [--no-audio] [--encoder x264|auto|nvenc|amf|qsv|mf] [--gpu auto|on|off] [--raw | --raw-yuv]");
                 println!("       gymia-render studio <scene.json | scene.mjs> [--port N] [--no-open] [--fonts DIR] [--cmd \"node build.mjs\"]");
                 println!("       gymia-render analyze <audio> [--fps 30] [-o analysis.json]   loudness, 8 bands, beats, bpm per frame");
+                println!("       gymia-render spec [--full | --presets]   compact reference for agents (full typed spec, preset values)");
                 std::process::exit(0);
             }
             s if !have_spec => {
@@ -147,6 +149,15 @@ fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("studio") {
         return studio::run(std::env::args().skip(2).collect());
     }
+    if std::env::args().nth(1).as_deref() == Some("spec") {
+        // Reference for agents: compact by default, the full typed spec or the presets on request.
+        match std::env::args().nth(2).as_deref() {
+            Some("--full") => print!("{}", include_str!("../ts/spec.ts")),
+            Some("--presets") => println!("{}", serde_json::to_string_pretty(spec::presets())?),
+            _ => print!("{}", include_str!("../docs/llms.txt")),
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("analyze") {
         return audio::run(std::env::args().skip(2).collect());
     }
@@ -166,7 +177,7 @@ fn main() -> Result<()> {
         rayon::ThreadPoolBuilder::new().num_threads(n).build_global().ok();
     }
     let raw = std::fs::read(&args.spec).with_context(|| format!("read {}", args.spec.display()))?;
-    let mut spec: spec::Spec = serde_json::from_slice(&raw).context("parse spec")?;
+    let mut spec: spec::Spec = spec::parse(&raw).context("parse spec")?;
     spec.fold_motion_blur();
     let base = spec
         .assets_dir

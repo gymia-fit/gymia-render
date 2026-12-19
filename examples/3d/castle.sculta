@@ -62,11 +62,35 @@ turrets = cyl(0.32, 4.9, segs=12, at=[(((i % 2) * 2 - 1) * 1.2, 0.4 + (floor(i /
 turret_roofs = cone(0.42, 0.0, 0.9, segs=12, at=[(((i % 2) * 2 - 1) * 1.2, 0.4 + (floor(i / 2) * 2 - 1) * 1.2, 0) for i in range(4)], z0=4.9)
   | mat("slate", color=_slate, roughness=0.6)
 
-# ---- windows: thin panels just proud of the walls (lit at night by the scene) ----
-windows = [box(0.2, 0.06, 0.42, at=[(-0.55 + (i % 3) * 0.55, -0.81, 1.61 + floor(i / 3) * 1.2) for i in range(6)]),
-           box(0.06, 0.2, 0.42, at=[(((i % 2) * 2 - 1) * 1.21, 0.4 + ((floor(i / 2) % 2) * 2 - 1) * 0.45, 1.81 + floor(i / 4) * 1.2) for i in range(8)]),
-           box(0.14, 0.06, 0.34, at=[(((i % 2) * 2 - 1) * _L, -_L - 0.81, 1.87) for i in range(2)]),
-           box(0.06, 0.14, 0.34, at=[(((i % 2) * 2 - 1) * (_L + 0.81), _L, 1.87) for i in range(2)])]
+# ---- gothic windows: pointed-arch recesses cut into the stone, leaded glass set back
+# inside, stone sills (same macros as dracula.sculta). Placements are (x, y, nx, ny, z):
+# a point on the wall surface, its outward normal and the sill height.
+_WD = 0.2     # recess cutter depth (half of it goes into the wall)
+_WI = 0.075   # glass set back from the wall surface
+def _yaw(nx, ny) = atan2(ny, nx) * 180 / pi + 90
+def win_cut(x, y, nx, ny, z, w, h) = union([box(w, _WD, h, at=(x, y, 0), z0=z, rot=(0, 0, _yaw(nx, ny))),
+                                           box(w * 0.7071, _WD, w * 0.7071, at=(x, y, z + h), rot=(0, 45, _yaw(nx, ny)))])
+# Each pane carries its brightness in its vertex colour (red channel): about one window
+# in four is dark, the rest dim to bright. gymia-render's `surface: "window"` reads it.
+def _seed(x, y, z) = floor(x * 97) + floor(y * 1009) + floor(z * 31)
+def _lit(x, y, z) = 0.04 + 0.96 * clamp((rand(_seed(x, y, z), 5) - 0.25) * 8, 0, 1) * (0.45 + 0.55 * rand(_seed(x, y, z), 6))
+def win_glass(x, y, nx, ny, z, w, h) = union([box(w, 0.03, h, at=(x - nx * _WI, y - ny * _WI, 0), z0=z, rot=(0, 0, _yaw(nx, ny))),
+                                             box(w * 0.7071, 0.03, w * 0.7071, at=(x - nx * _WI, y - ny * _WI, z + h), rot=(0, 45, _yaw(nx, ny)))])
+  | vcolor(color=(_lit(x, y, z), _lit(x, y, z), _lit(x, y, z)))
+def win_sill(x, y, nx, ny, z, w) = box(w * 1.5, 0.14, 0.05, at=(x + nx * 0.02, y + ny * 0.02, 0), z0=z - 0.05, rot=(0, 0, _yaw(nx, ny)))
+
+_kw = [(-0.55 + (i % 3) * 0.55, -0.8, 0, -1, 1.4 + floor(i / 3) * 1.2) for i in range(6)]
+  + [(((i % 2) * 2 - 1) * 1.2, 0.4 + ((floor(i / 2) % 2) * 2 - 1) * 0.45, (i % 2) * 2 - 1, 0, 1.6 + floor(i / 4) * 1.2) for i in range(8)]
+keep = keep | cut([win_cut(x, y, nx, ny, z, 0.2, 0.36) for (x, y, nx, ny, z) in _kw])
+  | add(union([win_sill(x, y, nx, ny, z, 0.2) for (x, y, nx, ny, z) in _kw]))
+tower_fl = tower_fl | cut(win_cut(-_L, -_L - 0.8, 0, -1, 1.6, 0.15, 0.32)) | add(win_sill(-_L, -_L - 0.8, 0, -1, 1.6, 0.15))
+tower_fr = tower_fr | cut(win_cut(_L, -_L - 0.8, 0, -1, 1.6, 0.15, 0.32)) | add(win_sill(_L, -_L - 0.8, 0, -1, 1.6, 0.15))
+tower_bl = tower_bl | cut(win_cut(-_L - 0.8, _L, -1, 0, 1.6, 0.15, 0.32)) | add(win_sill(-_L - 0.8, _L, -1, 0, 1.6, 0.15))
+tower_br = tower_br | cut(win_cut(_L + 0.8, _L, 1, 0, 1.6, 0.15, 0.32)) | add(win_sill(_L + 0.8, _L, 1, 0, 1.6, 0.15))
+_tw = [(-_L, -_L - 0.8, 0, -1, 1.6), (_L, -_L - 0.8, 0, -1, 1.6), (-_L - 0.8, _L, -1, 0, 1.6), (_L + 0.8, _L, 1, 0, 1.6)]
+_g1 = [win_glass(x, y, nx, ny, z, 0.22, 0.38) for (x, y, nx, ny, z) in _kw]
+_g2 = [win_glass(x, y, nx, ny, z, 0.17, 0.34) for (x, y, nx, ny, z) in _tw]
+windows = [union(_g1), union(_g2)]
   | mat("window", color=(0.12, 0.1, 0.08), roughness=0.4)
 
 # ---- flags on the keep and the front towers ----

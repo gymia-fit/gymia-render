@@ -317,6 +317,10 @@ pub struct Model {
     /// Per-part overrides keyed by glTF node / mesh name.
     #[serde(default)]
     pub parts: HashMap<String, PartFx>,
+    /// Fog inside the 3D scene: per-pixel distance haze, optional height falloff and
+    /// light shafts from the suns through it (volumetric scattering).
+    #[serde(default)]
+    pub fog: Option<ModelFog>,
     #[serde(default)]
     pub margin: [f32; 4],
 }
@@ -337,6 +341,28 @@ fn rim_strength() -> f32 {
 }
 fn aa() -> u32 {
     2
+}
+
+/// Fog in a model's 3D space. Distances are in bounding-sphere radii.
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelFog {
+    pub color: String,
+    /// Extinction per radius of travel (0.3 = light haze, 2 = thick).
+    pub density: f32,
+    /// Fog starts this far (radii) past the front of the model's bounding sphere.
+    pub start: f32,
+    /// Height falloff: density halves every `height` radii above the model's base (0 = uniform).
+    pub height: f32,
+    /// Light shafts: how much sunlight the fog scatters toward the camera (0 = off).
+    pub scatter: f32,
+    /// Forward scattering 0..0.9 (higher = brighter around the light, like haze toward the moon).
+    pub anisotropy: f32,
+}
+impl Default for ModelFog {
+    fn default() -> Self {
+        ModelFog { color: "#8a93a8".into(), density: 0.5, start: 0.0, height: 0.0, scatter: 0.0, anisotropy: 0.6 }
+    }
 }
 
 /// A light, in view space. `kind: "sun"` (default) shines from `dir` with soft
@@ -386,6 +412,24 @@ pub struct PartFx {
     pub roughness: Option<f32>,
     pub metallic: Option<f32>,
     pub hidden: bool,
+    /// Procedural surface detail, no UVs needed: masonry, rock, slate, wood, metal, ground.
+    pub surface: Option<String>,
+    /// Multiplies the surface's feature size (block, tile, plank).
+    pub surface_scale: Option<f32>,
+    /// Relief strength of `surface` / `normalMap` (1 = default).
+    pub bump: Option<f32>,
+    /// Weathering for `surface`: grime, streaks, moss, rust (0..1, default 0.5).
+    pub wear: Option<f32>,
+    /// An image projected on the part from three sides (triplanar; no UVs needed).
+    pub texture: Option<String>,
+    /// Tangent-space normal map for `texture`.
+    pub normal_map: Option<String>,
+    /// Roughness map for `texture` (green channel, glTF packing).
+    pub rough_map: Option<String>,
+    /// Object units per repeat of `texture` (default 1).
+    pub tex_size: Option<f32>,
+    /// This part glows onto nearby surfaces with its emissive colour (light strength).
+    pub glow: Option<f32>,
 }
 
 /// A playing clip. `time` = seconds into the clip at this frame; `looped`
@@ -1037,5 +1081,146 @@ impl Node {
             Node::Particles(p) => Some(&p.fx),
             Node::Path(p) => Some(&p.fx),
         }
+    }
+}
+
+// ---------------------------------------------------------------- presets
+
+/// Built-in presets: `{ "t": "particles", "preset": "rain" }` fills every field the node
+/// does not set from the named preset (fields the node sets win; objects merge). Values
+/// like `"W*0.5"` / `"H*1.2"` scale with the spec's width and height.
+const PRESETS: &str = include_str!("presets.json");
+
+pub fn presets() -> &'static serde_json::Value {
+    static P: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| serde_json::from_str(PRESETS).expect("presets.json"));
+    &P
+}
+
+/// Parse a spec, expanding presets.
+pub fn parse(raw: &[u8]) -> anyhow::Result<Spec> {
+    // Specs without presets skip the tree walk (big specs parse straight from bytes).
+    if !raw.windows(8).any(|w| w == b"\"preset\"") {
+        return Ok(serde_json::from_slice(raw)?);
+    }
+    let mut v: serde_json::Value = serde_json::from_slice(raw)?;
+    let (w, h) = (v.get("width").and_then(|x| x.as_f64()).unwrap_or(1080.0), v.get("height").and_then(|x| x.as_f64()).unwrap_or(1920.0));
+    expand(&mut v, w, h)?;
+    Ok(serde_json::from_value(v)?)
+}
+
+fn expand(v: &mut serde_json::Value, w: f64, h: f64) -> anyhow::Result<()> {
+    use serde_json::Value;
+    match v {
+        Value::Array(a) => a.iter_mut().try_for_each(|x| expand(x, w, h)),
+        Value::Object(o) => {
+            for (k, x) in o.iter_mut() {
+                // The spec-level `post` grade has no `t`: expand it as a post node.
+                if k == "post" {
+                    if let Value::Object(p) = x {
+                        if !p.contains_key("t") {
+                            p.insert("t".into(), "post".into());
+                            expand(x, w, h)?;
+                            if let Value::Object(p) = x {
+                                p.remove("t");
+                            }
+                            continue;
+                        }
+                    }
+                }
+                expand(x, w, h)?;
+            }
+            // Only nodes (objects with a `t`) take presets: other objects may have their
+            // own `preset` field (the encoder's x264 preset).
+            let Some(kind) = o.get("t").and_then(Value::as_str).map(str::to_string) else { return Ok(()) };
+            let Some(Value::String(name)) = o.get("preset").cloned() else { return Ok(()) };
+            let kind = kind.as_str();
+            let table = presets().get(kind).and_then(Value::as_object);
+            let Some(p) = table.and_then(|t| t.get(&name)) else {
+                let names: Vec<&String> = table.map(|t| t.keys().collect()).unwrap_or_default();
+                anyhow::bail!("unknown {kind} preset \"{name}\" (have: {names:?})");
+            };
+            o.remove("preset");
+            let mut base = p.clone();
+            scale_dims(&mut base, w, h);
+            merge_under(o, base);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Fill `o` from `base` where `o` has nothing; nested objects merge.
+fn merge_under(o: &mut serde_json::Map<String, serde_json::Value>, base: serde_json::Value) {
+    let serde_json::Value::Object(b) = base else { return };
+    for (k, bv) in b {
+        match (o.get_mut(&k), bv) {
+            (None, bv) => {
+                o.insert(k, bv);
+            }
+            (Some(serde_json::Value::Object(mine)), serde_json::Value::Object(theirs)) => merge_under(mine, serde_json::Value::Object(theirs)),
+            _ => {}
+        }
+    }
+}
+
+fn scale_dims(v: &mut serde_json::Value, w: f64, h: f64) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            let (dim, rest) = match s.split_once('*') {
+                Some(("W", r)) => (w, r),
+                Some(("H", r)) => (h, r),
+                _ => return,
+            };
+            if let Ok(k) = rest.trim().parse::<f64>() {
+                *v = serde_json::json!(dim * k);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| scale_dims(x, w, h)),
+        Value::Object(o) => o.values_mut().for_each(|x| scale_dims(x, w, h)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn preset_fills_missing_fields_and_user_wins() {
+        let raw = br#"{"width":1000,"height":2000,"fps":30,"frames":[[
+            {"t":"particles","preset":"rain","time":1,"rate":50},
+            {"t":"model","src":"a.glb","w":10,"h":10,"preset":"moonlit","fog":{"density":0.9}},
+            {"t":"post","preset":"night","grain":0.1}
+        ]]}"#;
+        let v: serde_json::Value = {
+            let mut v: serde_json::Value = serde_json::from_slice(raw).unwrap();
+            expand(&mut v, 1000.0, 2000.0).unwrap();
+            v
+        };
+        let f = &v["frames"][0];
+        assert_eq!(f[0]["rate"], 50);
+        assert_eq!(f[0]["sprite"], "spark");
+        assert_eq!(f[0]["x"], 750.0, "W*0.75 scaled");
+        assert_eq!(f[1]["fog"]["density"], 0.9, "user value kept");
+        assert_eq!(f[1]["fog"]["scatter"], 1.0, "nested default filled");
+        assert_eq!(f[2]["grain"], 0.1);
+        assert!(f[2].get("preset").is_none());
+        assert!(parse(raw).is_ok());
+    }
+
+    #[test]
+    fn unknown_preset_lists_the_names() {
+        let raw = br#"{"width":10,"height":10,"fps":30,"frames":[[{"t":"particles","preset":"lava"}]]}"#;
+        let e = parse(raw).err().expect("must fail").to_string();
+        assert!(e.contains("rain") && e.contains("lava"), "{e}");
+    }
+
+    #[test]
+    fn encoder_preset_and_spec_post_preset() {
+        let raw = br#"{"width":10,"height":10,"fps":30,"encode":{"preset":"veryfast"},"post":{"preset":"night"},"frames":[[]]}"#;
+        let s = parse(raw).ok().expect("parses");
+        assert_eq!(s.encode.preset, "veryfast");
+        assert!(s.post.is_some_and(|p| p.vignette > 0.0));
     }
 }
