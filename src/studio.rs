@@ -16,7 +16,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -211,6 +211,8 @@ struct Studio {
     scene: RwLock<Arc<Scene>>,
     /// Serialises project switches with reloads.
     switching: Mutex<()>,
+    /// A scene reload is running (the page shows "Updating preview").
+    reloading: AtomicBool,
     current: RwLock<Option<Loaded>>,
     error: RwLock<Option<String>>,
     version: AtomicU64,
@@ -240,6 +242,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         opts,
         scene: RwLock::new(scene),
         switching: Mutex::new(()),
+        reloading: AtomicBool::new(false),
         current: RwLock::new(None),
         error: RwLock::new(None),
         version: AtomicU64::new(0),
@@ -500,6 +503,14 @@ impl Studio {
 
     fn reload(&self) {
         let _switch = self.switching.lock().unwrap();
+        self.reloading.store(true, Ordering::SeqCst);
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _done = Done(&self.reloading);
         let sc = self.scene();
         let t = Instant::now();
         let loaded = (|| -> Result<(Spec, Vec<u8>)> {
@@ -862,9 +873,10 @@ impl Studio {
                 "background": l.spec.background,
                 "audioTracks": l.spec.audio.len(),
                 "loadMs": l.load_ms,
+                "reloading": self.reloading.load(Ordering::SeqCst),
                 "error": error,
             }),
-            None => serde_json::json!({ "version": self.version.load(Ordering::SeqCst), "project": project, "ai": ai, "scene": scene, "path": sc.path.display().to_string(), "error": error }),
+            None => serde_json::json!({ "version": self.version.load(Ordering::SeqCst), "project": project, "ai": ai, "scene": scene, "path": sc.path.display().to_string(), "error": error, "reloading": self.reloading.load(Ordering::SeqCst) }),
         }
     }
 

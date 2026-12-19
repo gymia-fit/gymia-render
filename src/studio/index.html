@@ -27,7 +27,7 @@
   body {
     background: var(--bg); color: var(--text);
     font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    display: grid; grid-template-rows: 52px 1fr; overflow: hidden;
+    display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 52px 1fr; overflow: hidden;
     -webkit-font-smoothing: antialiased;
   }
   button { font: inherit; color: inherit; }
@@ -134,6 +134,11 @@
   .safe.on { display: block; }
   .safe .zone { position: absolute; border: 1.5px dashed #ffffffb0; border-radius: 6px; box-shadow: 0 0 0 9999px #00000059; }
   .stage .empty { color: var(--muted); text-align: center; max-width: 380px; }
+  .busy-pill { position: absolute; top: 14px; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 10px; border-radius: 999px; background: #15171de6; border: 1px solid var(--line); color: var(--text); font-size: 12.5px; z-index: 3; pointer-events: none; }
+  .spin { width: 13px; height: 13px; border-radius: 50%; border: 2px solid #ffffff2e; border-top-color: var(--text); animation: spin .8s linear infinite; flex: none; display: inline-block; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .queued { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 10px; border-radius: 9px; background: var(--panel-2); color: var(--muted); font-size: 12.5px; }
+  .queued span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .error-box {
     position: absolute; left: 24px; right: 24px; bottom: 24px; max-height: 45%; overflow: auto;
     background: #2a1218f2; border: 1px solid #ff5d6c66; border-radius: var(--radius); padding: 14px 16px; display: none;
@@ -157,7 +162,7 @@
   .hover-tip { position: absolute; top: -22px; transform: translateX(-50%); font: 11px var(--mono); background: #000c; padding: 1px 6px; border-radius: 4px; display: none; white-space: nowrap; }
   .scrub:hover .hover-tip { display: block; }
   .scrub.has-wave .ticks b { display: none; }
-  .controls { display: flex; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; }
+  .controls { display: flex; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; flex-wrap: wrap; }
   .time { font: 13px var(--mono); margin-left: 8px; white-space: nowrap; }
   .time .dim { color: var(--faint); }
   .spacer { flex: 1; }
@@ -342,6 +347,7 @@
   </aside>
 
   <main class="stage" id="stage">
+    <div class="busy-pill" id="busyPill" hidden><span class="spin"></span><span id="busyText">Updating preview…</span></div>
     <div class="frame-wrap" id="frameWrap" hidden>
       <canvas id="canvas"></canvas>
       <div class="safe" id="safe"><div class="zone" id="safeZone"></div></div>
@@ -401,6 +407,8 @@
           </ul>
         </div>
       </div>
+      <button class="secondary" id="aiBuild" hidden>Looks good, build it</button>
+      <div class="queued" id="aiQueued" hidden><span id="aiQueuedText"></span><button class="tertiary" id="aiUnqueue">Cancel</button></div>
       <div class="chips" id="aiChips" hidden></div>
       <form class="composer" id="aiForm">
         <textarea class="field" id="aiPrompt" rows="3" placeholder="e.g. Make the title bounce in and turn it orange"></textarea>
@@ -444,6 +452,9 @@
     <div class="dlg-body">
       <label class="lbl" for="newName">Name</label>
       <input class="field" id="newName" maxlength="60" autocomplete="off" placeholder="e.g. Spring promo">
+      <label class="lbl" for="newAbout" id="newAboutLbl">What is the video about?</label>
+      <textarea class="field" id="newAbout" rows="4" maxlength="2000" placeholder="e.g. A 10 second vertical showcase of a gothic castle at night: the camera circles it, bats fly past, the title fades in at the end."></textarea>
+      <p class="help" id="newAboutHelp">The AI proposes a plan and a first draft. You change the plan, then it builds the video.</p>
       <p class="help err" id="newErr" hidden></p>
     </div>
     <div class="dlg-foot">
@@ -624,6 +635,9 @@ async function nextThumb() {
 }
 
 function openNewDialog() {
+  const ai = !!(state.settings && state.settings.ai);
+  ["newAbout", "newAboutLbl", "newAboutHelp"].forEach((id) => { $(id).hidden = !ai; });
+  $("newAbout").value = "";
   $("newName").value = "";
   $("newErr").hidden = true;
   $("newDlg").showModal();
@@ -635,6 +649,8 @@ $("newForm").addEventListener("submit", async (e) => {
   if (!name) { $("newName").focus(); return; }
   try {
     const j = await postJson("/api/projects", { name });
+    const about = $("newAbout").hidden ? "" : $("newAbout").value.trim();
+    state.kickoff = about ? { id: j.id, about } : null;
     $("newDlg").close();
     navigate(projectPath(j.id));
   } catch (err) {
@@ -669,6 +685,12 @@ async function showEditor(id) {
   renderChips();
   loadAssets();
   loadSettings();
+  if (state.kickoff && state.kickoff.id === id) {
+    // New project with a description: the AI starts with a plan and a draft.
+    const about = state.kickoff.about;
+    state.kickoff = null;
+    try { await postJson("/api/ai", { prompt: about, frame: 0, kickoff: true }); } catch (err) { $("aiHint").className = "hint err"; $("aiHint").textContent = err.message; }
+  }
   pollAi();
   clearTimeout(state.pollTimer);
   poll();
@@ -697,10 +719,20 @@ function prefetch(from) {
     if (!state.blobs.has(key(f))) fetchFrame(f).catch(() => {});
   }
 }
+// "Updating preview" shows while the scene reloads or a frame takes a while to arrive.
+const busy = { reload: false, frame: false };
+function showBusy() {
+  $("busyPill").hidden = !(busy.reload || busy.frame);
+  $("busyText").textContent = busy.reload ? "Updating preview…" : "Loading frame…";
+}
 async function draw(f) {
   const seq = ++state.drawSeq;
+  const slow = setTimeout(() => { if (seq === state.drawSeq) { busy.frame = true; showBusy(); } }, 300);
   try {
-    const bmp = await createImageBitmap(await fetchFrame(f));
+    const bmp = await createImageBitmap(await fetchFrame(f)).finally(() => {
+      clearTimeout(slow);
+      if (seq === state.drawSeq) { busy.frame = false; showBusy(); }
+    });
     if (seq !== state.drawSeq) { bmp.close(); return; }
     ctx2d.drawImage(bmp, 0, 0, canvas.width, canvas.height);
     bmp.close();
@@ -995,6 +1027,8 @@ async function poll() {
       state.project = null;
       return showEditor(routeFromUrl().id);
     }
+    busy.reload = !!m.reloading;
+    showBusy();
     if (m.version && m.version !== state.version && m.frames) applyMeta(m);
     else if (state.meta) state.meta.error = m.error;
     showError(m.error);
@@ -1259,7 +1293,8 @@ function addAiEntry(en) {
 }
 function aiUi() {
   const running = state.ai.running;
-  $("aiSend").disabled = running;
+  $("aiSend").disabled = false;
+  $("aiSend").title = running ? "Queue this message (sends when the current edit is done)" : "Send (Enter)";
   $("aiStop").hidden = !running;
   $("aiReset").hidden = running || state.ai.since === 0;
   const hint = $("aiHint");
@@ -1283,6 +1318,7 @@ async function pollAi() {
     aiUi();
   } catch { /* AI off or studio stopped */ }
   if (state.ai.running) state.ai.timer = setTimeout(pollAi, 600);
+  else if (state.ai.queued) sendQueued();
 }
 function clearAiLog() {
   [...$("aiLog").children].forEach((c) => { if (c.id !== "aiIntro") c.remove(); });
@@ -1296,10 +1332,29 @@ async function resetAi() {
   clearAiLog();
   aiUi();
 }
+function showQueued() {
+  $("aiQueued").hidden = !state.ai.queued;
+  $("aiQueuedText").textContent = state.ai.queued ? `Next: ${state.ai.queued.prompt}` : "";
+}
+$("aiBuild").onclick = () => {
+  $("aiPrompt").value = "The plan looks good. Build it step by step.";
+  $("aiBuild").hidden = true;
+  $("aiForm").requestSubmit();
+};
+$("aiUnqueue").onclick = () => { state.ai.queued = null; showQueued(); };
 $("aiForm").onsubmit = async (e) => {
   e.preventDefault();
   const prompt = $("aiPrompt").value.trim();
-  if (!prompt || state.ai.running) return;
+  if (!prompt) return;
+  if (state.ai.running) {
+    // Keep the studio usable: hold the message and send it when this edit finishes.
+    state.ai.queued = { prompt, range: state.range, asset: state.assetCtx, references: state.refs };
+    $("aiPrompt").value = "";
+    state.refs = [];
+    renderChips();
+    showQueued();
+    return;
+  }
   $("aiSend").disabled = true;
   try {
     await postJson("/api/ai", { prompt, frame: state.frame, range: state.range, asset: state.assetCtx, references: state.refs });
@@ -1319,7 +1374,23 @@ $("aiForm").onsubmit = async (e) => {
 $("aiPrompt").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("aiForm").requestSubmit(); }
 });
-$("aiStop").onclick = async () => { await fetch("/api/ai/stop", { method: "POST" }).catch(() => {}); $("aiHint").textContent = "Stopping after this step…"; };
+async function sendQueued() {
+  const q = state.ai.queued;
+  state.ai.queued = null;
+  showQueued();
+  try {
+    await postJson("/api/ai", { prompt: q.prompt, frame: state.frame, range: q.range, asset: q.asset, references: q.references });
+    state.ai.running = true;
+    aiUi();
+    pollAi();
+  } catch (err) { $("aiHint").className = "hint err"; $("aiHint").textContent = err.message; }
+}
+$("aiStop").onclick = async () => {
+  state.ai.queued = null;
+  showQueued();
+  $("aiProgress").innerHTML = '<span class="spin"></span>Stopping…';
+  await fetch("/api/ai/stop", { method: "POST" }).catch(() => {});
+};
 $("aiReset").onclick = () => resetAi();
 
 /* ---- plan + live progress ---- */
@@ -1330,7 +1401,7 @@ const TOOL_WORDS = {
 };
 function renderProgress(l) {
   const box = $("aiProgress");
-  if (!l) { box.innerHTML = '<span class="working"></span>Starting…'; return; }
+  if (!l) { box.innerHTML = '<span class="spin"></span>Starting…'; return; }
   const tool = TOOL_WORDS[l.tool] || l.tool;
   const what = {
     waiting: "Waiting for Claude",
@@ -1340,10 +1411,12 @@ function renderProgress(l) {
     running: tool,
   }[l.phase] || "Working";
   const size = l.chars > 400 ? ` · ${l.chars >= 10000 ? Math.round(l.chars / 1000) : (l.chars / 1000).toFixed(1)}k characters` : "";
-  box.innerHTML = `<span class="working"></span><span>${esc(what)}</span><span class="dim">Step ${l.step}${size} · ${l.secs}s</span>`;
+  box.innerHTML = `<span class="spin"></span><span>${esc(what)}</span><span class="dim">Step ${l.step}${size} · ${l.secs}s</span>`;
 }
 function renderPlan(steps) {
   const box = $("aiPlan");
+  // A proposed plan nothing has started on yet: offer to go ahead (or the user types changes).
+  $("aiBuild").hidden = state.ai.running || !steps.length || steps.some((s) => s.status !== "pending");
   if (!steps.length) { box.hidden = true; return; }
   const done = steps.filter((s) => s.status === "done").length;
   box.hidden = false;
