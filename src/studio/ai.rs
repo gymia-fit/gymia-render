@@ -45,6 +45,8 @@ const MAX_TURNS: usize = 40;
 const MAX_TOOL_OUTPUT: usize = 60_000;
 /// Height of the frames the model looks at.
 const VIEW_HEIGHT: u32 = 768;
+/// Height of each frame in a `view_frames` contact sheet.
+const SHEET_HEIGHT: u32 = 480;
 /// Files the model reads and edits with codemap, never whole.
 const CODE_EXTS: [&str; 7] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "rs"];
 const SPEC_TS: &str = include_str!("../../ts/spec.ts");
@@ -59,6 +61,10 @@ pub trait Host: Send + Sync {
     fn check(&self) -> Result<String>;
     /// A preview frame as JPEG, downscaled to height `h`.
     fn frame_jpeg(&self, frame: usize, h: u32) -> Result<Vec<u8>>;
+    /// Several frames side by side in one JPEG (each `h` tall), to judge motion.
+    fn contact_sheet(&self, frames: &[usize], h: u32) -> Result<Vec<u8>>;
+    /// Layout problems (cut-off, unsafe-zone or overlapping text) in these frames.
+    fn lint(&self, frames: &[usize]) -> Result<Vec<String>>;
     /// Size, fps, frame count and the load error, for the prompt.
     fn meta(&self) -> serde_json::Value;
     /// The key saved in Settings; `None` falls back to the environment.
@@ -572,6 +578,19 @@ Depth and camera: for scenes with depth (landscapes, buildings, characters in a 
 
 Particles: for fire, embers, sparks, smoke, snow, rain, dust, confetti, magic, stars or bokeh use one `particles` node per effect instead of drawing dots by hand. Pass the clock as `time` (seconds since the effect started, e.g. (ms - startMs) / 1000; negative before it starts), pick `sprite` (soft for glow/smoke/snow, spark for streaks, square for confetti) and use `blend: "add"` for anything that emits light. Stack several emitters for richer looks (flames + embers + smoke). Put long-running weather at a negative time offset (time: s + 8) so it is already in full flow on frame 0.
 
+Make it look modern, the way motion designers finish work:
+- Import helpers instead of rewriting them: `import {{ ... }} from "./gymia/anim.mjs"` (the studio keeps that file next to the scenes). It has: clamp, lerp, mapRange, progress(ms, start, dur, ease), ease.(out|inOut|expoOut|backOut|elasticOut|bounceOut|bezier(...)), spring(ms, {{from, to, stiffness, damping}}), interpolate(ms, [inputs], [outputs or colours], {{ease}}), stagger, mixColor, rng(seed), noise(x, seed), shake(ms, amount), splitIn / splitOut / unitCount (kinetic type), captions(words, ms, style), audioData(json).at(ms) -> {{rms, bands, bass, beat}}, morph(dA, dB, t), polygon, shapePoints, transition(kind, p, aNodes, bNodes, {{w, h, dir}}) with crossfade | wipe | slide | push | zoom | whip | iris | glitch | blur, motionBlurFrames(frameFn, {{fps, totalMs, samples, shutter}}), lowerThird, countUp, progressBar, drawOn.
+- Text: animate titles per letter or word (`split` + `each` from splitIn), use `stroke` for outlined text and gradient `fill`.
+- Light: `blend: "screen"` or `"add"` for light leaks, flares and glows; group `effects: [{{ glow: {{ radius, threshold }} }}]` for bloom; `effects: [{{ shadow }}]` for soft drop shadows; `{{ blur }}` for depth.
+- Finish every video with a `post` grade on the spec (contrast ~1.05-1.15, a little vignette 0.2-0.35 and grain 0.02-0.05; temperature for mood; `lut` if the user supplies a .cube). Animate it with a `{{ t: "post" }}` node in a frame (e.g. a flash: exposure up on a beat).
+- Shapes: native `path` nodes (stroke, dash, `trim` to draw lines on) instead of SVG strings; morph shapes with the same command structure.
+- Mattes: group `mask` (text as a window onto video, wipes, reveals) with `maskFeather` for soft edges. `backdrop` on a box for frosted glass cards.
+- Paints: conic gradients for rings and sweeps, `noise` paint (animate `time`) for smoke, film, organic backgrounds.
+- Fast motion: build frames with motionBlurFrames (samples 6-8) so whips and spins blur like film.
+- Music: if there is a song, tell the user to run `gymia-render analyze song.mp3` (or read an existing *.analysis.json) and drive pulses, cuts and bars from it.
+- Captions on talking videos: captions(words, ms) with the current word highlighted.
+Check your work with view_frames (several frames in one image: judge motion and transitions) and lint_scene (text cut off, under the platform buttons, or overlapping) before you finish.
+
 Build big things in pieces. Keep every tool call's code under about 250 lines: for a new scene, write_file a short working skeleton first, then add one part at a time with codemap_add or edit_code, checking that it loads as you go. One huge file in a single call gets cut off.
 
 Read and edit code only through the codemap tools. They save most of the tokens and steps of reading whole files. Work in few tool calls:
@@ -655,6 +674,16 @@ fn tools() -> Vec<BetaTool> {
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         ),
         tool(
+            "view_frames",
+            "Look at several frames at once, left to right in one image, to judge motion, timing and transitions (not just one still). Give 2-9 frame numbers or times in seconds.",
+            json!({ "type": "object", "properties": { "frames": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "maxItems": 9 }, "seconds": { "type": "array", "items": { "type": "number", "minimum": 0 }, "maxItems": 9 } }, "additionalProperties": false }),
+        ),
+        tool(
+            "lint_scene",
+            "Check the layout across the video: text cut off by the frame edge, text under the TikTok/Reels/Shorts buttons and caption area, and texts overlapping each other. Run it after building or changing text.",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        tool(
             "view_frame",
             "Render one frame of the loaded scene and look at it. Give a frame number or a time in seconds.",
             json!({ "type": "object", "properties": { "frame": { "type": "integer", "minimum": 0 }, "seconds": { "type": "number", "minimum": 0 } }, "additionalProperties": false }),
@@ -735,6 +764,35 @@ fn exec_tool(host: &dyn Host, name: &str, input: &serde_json::Value) -> Result<O
             std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?
         }
         "check_scene" => host.check()?,
+        "view_frames" => {
+            let meta = host.meta();
+            let frames = meta["frames"].as_u64().context("the scene has not loaded; call check_scene")? as usize;
+            let fps = meta["fps"].as_f64().unwrap_or(30.0);
+            let mut list: Vec<usize> = match (input["frames"].as_array(), input["seconds"].as_array()) {
+                (Some(a), _) if !a.is_empty() => a.iter().filter_map(|v| v.as_u64()).map(|f| f as usize).collect(),
+                (_, Some(a)) if !a.is_empty() => a.iter().filter_map(|v| v.as_f64()).map(|s| (s * fps).round() as usize).collect(),
+                _ => (0..6).map(|i| i * frames.saturating_sub(1) / 5).collect(),
+            };
+            list.truncate(9);
+            list.iter_mut().for_each(|f| *f = (*f).min(frames.saturating_sub(1)));
+            let jpeg = host.contact_sheet(&list, SHEET_HEIGHT)?;
+            let names: Vec<String> = list.iter().map(|f| format!("{f} ({:.2} s)", *f as f64 / fps)).collect();
+            return Ok(Output::Image(jpeg, format!("frames left to right: {}", names.join(", "))));
+        }
+        "lint_scene" => {
+            let meta = host.meta();
+            let frames = meta["frames"].as_u64().context("the scene has not loaded; call check_scene")? as usize;
+            let fps = meta["fps"].as_f64().unwrap_or(30.0).max(1.0);
+            // Every half second.
+            let step = ((fps / 2.0) as usize).max(1);
+            let list: Vec<usize> = (0..frames).step_by(step).collect();
+            let found = host.lint(&list)?;
+            if found.is_empty() {
+                "No layout problems found.".into()
+            } else {
+                found.join("\n")
+            }
+        }
         "view_frame" => {
             let meta = host.meta();
             let frames = meta["frames"].as_u64().context("the scene has not loaded; call check_scene")? as usize;
@@ -884,6 +942,8 @@ fn describe_call(name: &str, input: &serde_json::Value) -> String {
         "edit_code" => format!("Editing {}", s("file")),
         "codemap_replace" => format!("Rewriting {} in {}", s("symbol"), s("file")),
         "codemap_add" => format!("Adding code after {} in {}", s("after"), s("file")),
+        "view_frames" => "Looking at several frames".into(),
+        "lint_scene" => "Checking the layout".into(),
         "write_file" => format!("Writing {}", s("path")),
         "read_file" => format!("Reading {}", s("path")),
         "check_scene" => "Checking that the scene loads".into(),
@@ -918,7 +978,7 @@ mod tests {
 
     #[test]
     fn tool_schemas_are_valid() {
-        assert_eq!(tools().len(), 11);
+        assert_eq!(tools().len(), 13);
     }
 
     fn temp(name: &str, text: &str) -> PathBuf {

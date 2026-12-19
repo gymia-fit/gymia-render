@@ -59,6 +59,100 @@ fn gradient(g: &Gradient, opacity: f32) -> Shader<'static> {
     sh.unwrap_or(fallback)
 }
 
+/// Fill `path` with any spec paint. Conic and noise paints are computed per pixel (tiny-skia
+/// has no shader for them); the rest use tiny-skia shaders.
+pub fn fill_paint(pm: &mut Pixmap, path: &Path, p: &SPaint, opacity: f32, t: Transform, mask: Option<&sk::Mask>) {
+    let g = match p {
+        SPaint::Grad(g) if g.kind == "conic" || g.kind == "noise" => g,
+        _ => return pm.fill_path(path, &paint(shader(p, opacity)), sk::FillRule::Winding, t, mask),
+    };
+    let Some(b) = path.bounds().transform(t) else { return };
+    let x0 = (b.left().floor().max(0.0)) as i32;
+    let y0 = (b.top().floor().max(0.0)) as i32;
+    let x1 = (b.right().ceil() as i32).min(pm.width() as i32);
+    let y1 = (b.bottom().ceil() as i32).min(pm.height() as i32);
+    if x1 <= x0 || y1 <= y0 {
+        return;
+    }
+    let Some(inv) = t.invert() else { return };
+    let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+    let Some(mut tile) = Pixmap::new(w, h) else { return };
+    let stops: Vec<(f32, Color)> = g.stops.iter().map(|(o, c)| (*o, parse_color(c))).collect();
+    let ramp = |v: f32| -> Color {
+        let v = v.clamp(0.0, 1.0);
+        match stops.iter().position(|s| s.0 >= v) {
+            None => stops.last().map(|s| s.1).unwrap_or(Color::BLACK),
+            Some(0) => stops[0].1,
+            Some(i) => {
+                let (a, b) = (stops[i - 1], stops[i]);
+                let f = if b.0 > a.0 { (v - a.0) / (b.0 - a.0) } else { 1.0 };
+                let m = |x: f32, y: f32| x + (y - x) * f;
+                Color::from_rgba(m(a.1.red(), b.1.red()), m(a.1.green(), b.1.green()), m(a.1.blue(), b.1.blue()), m(a.1.alpha(), b.1.alpha())).unwrap_or(a.1)
+            }
+        }
+    };
+    let scale = g.scale.unwrap_or(120.0).max(1.0);
+    let octaves = g.octaves.unwrap_or(3).clamp(1, 8);
+    for (i, px) in tile.data_mut().chunks_exact_mut(4).enumerate() {
+        let mut q = [Point::from_xy(x0 as f32 + (i as u32 % w) as f32 + 0.5, y0 as f32 + (i as u32 / w) as f32 + 0.5)];
+        inv.map_points(&mut q);
+        let (x, y) = (q[0].x, q[0].y);
+        let v = if g.kind == "conic" {
+            ((y - g.cy).atan2(x - g.cx).to_degrees() - g.angle).rem_euclid(360.0) / 360.0
+        } else {
+            fbm(x / scale, y / scale, g.time, g.seed, octaves)
+        };
+        let c = ramp(v);
+        let a = c.alpha() * opacity;
+        px[0] = (c.red() * a * 255.0 + 0.5) as u8;
+        px[1] = (c.green() * a * 255.0 + 0.5) as u8;
+        px[2] = (c.blue() * a * 255.0 + 0.5) as u8;
+        px[3] = (a * 255.0 + 0.5) as u8;
+    }
+    let Some(mut m) = sk::Mask::new(pm.width(), pm.height()) else { return };
+    m.fill_path(path, sk::FillRule::Winding, true, t);
+    if let Some(outer) = mask {
+        for (a, b) in m.data_mut().iter_mut().zip(outer.data()) {
+            *a = ((*a as u16 * *b as u16) / 255) as u8;
+        }
+    }
+    let pp = sk::PixmapPaint::default();
+    pm.draw_pixmap(x0, y0, tile.as_ref(), &pp, Transform::identity(), Some(&m));
+}
+
+fn lattice(x: i32, y: i32, z: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ (z as u32).wrapping_mul(0xcb1a_b31f) ^ seed.wrapping_mul(0x9e37_79b9);
+    h = (h ^ (h >> 13)).wrapping_mul(0x5bd1_e995);
+    h ^= h >> 15;
+    (h & 0xffff) as f32 / 65535.0
+}
+
+/// Smooth value noise in 3D (x, y, time), 0..1.
+pub fn noise3(x: f32, y: f32, z: f32, seed: u32) -> f32 {
+    let (xi, yi, zi) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+    let s = |v: f32| v * v * v * (v * (v * 6.0 - 15.0) + 10.0);
+    let (fx, fy, fz) = (s(x - xi as f32), s(y - yi as f32), s(z - zi as f32));
+    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let c = |dz: i32| {
+        let a = l(lattice(xi, yi, zi + dz, seed), lattice(xi + 1, yi, zi + dz, seed), fx);
+        let b = l(lattice(xi, yi + 1, zi + dz, seed), lattice(xi + 1, yi + 1, zi + dz, seed), fx);
+        l(a, b, fy)
+    };
+    l(c(0), c(1), fz)
+}
+
+/// Fractal noise: `octaves` layers of noise3, 0..1.
+pub fn fbm(x: f32, y: f32, z: f32, seed: u32, octaves: u32) -> f32 {
+    let (mut sum, mut amp, mut f, mut norm) = (0.0, 0.5, 1.0, 0.0);
+    for o in 0..octaves {
+        sum += amp * noise3(x * f, y * f, z * f.sqrt(), seed.wrapping_add(o * 101));
+        norm += amp;
+        amp *= 0.5;
+        f *= 2.0;
+    }
+    sum / norm
+}
+
 pub fn paint(sh: Shader<'static>) -> Paint<'static> {
     Paint { shader: sh, anti_alias: true, ..Default::default() }
 }

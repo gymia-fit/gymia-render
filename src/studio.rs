@@ -25,12 +25,25 @@ const INDEX_HTML: &str = include_str!("studio/index.html");
 const DEFAULT_PORT: u16 = 3210;
 const WATCH_INTERVAL: Duration = Duration::from_millis(300);
 const WATCH_DEPTH: usize = 4;
-const SKIP_DIRS: [&str; 5] = ["node_modules", "target", "dist", "build", "out"];
+const SKIP_DIRS: [&str; 6] = ["gymia", "node_modules", "target", "dist", "build", "out"];
 /// Sample rate the waveform peaks are computed at.
 const PEAK_RATE: f64 = 8000.0;
 
 /// Starter scene for "New project".
 const TEMPLATE: &str = include_str!("studio/template.mjs");
+/// The animation helpers scenes import as `./gymia/anim.mjs`.
+const ANIM_LIB: &str = include_str!("../ts/anim.mjs");
+
+/// Put the current anim.mjs in `<dir>/gymia/` (scenes import it relatively).
+fn install_lib(dir: &Path) {
+    let p = dir.join("gymia").join("anim.mjs");
+    if std::fs::read_to_string(&p).ok().as_deref() == Some(ANIM_LIB) {
+        return;
+    }
+    if let Err(e) = std::fs::create_dir_all(dir.join("gymia")).and_then(|_| std::fs::write(&p, ANIM_LIB)) {
+        eprintln!("could not write {}: {e}", p.display());
+    }
+}
 /// JSON files that are never scenes.
 const NOT_SCENES: [&str; 5] = ["package.json", "package-lock.json", "tsconfig.json", "fonts.json", "manifest.json"];
 /// How deep project folders are searched for scenes.
@@ -294,6 +307,9 @@ pub fn run(args: Vec<String>) -> Result<()> {
         #[cfg(feature = "ai")]
         ai: Arc::new(ai::Agent::default()),
     });
+    for r in studio.opts.roots.iter().chain([&studio.scene().dir]) {
+        install_lib(r);
+    }
     studio.reload();
 
     let (server, port) = bind(studio.opts.port)?;
@@ -555,7 +571,8 @@ impl Studio {
         let t = Instant::now();
         let loaded = (|| -> Result<(Spec, Vec<u8>)> {
             let raw = Self::build(&sc)?;
-            let spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
+            let mut spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
+            spec.fold_motion_blur();
             if spec.frames.is_empty() {
                 bail!("the spec has no frames");
             }
@@ -666,6 +683,7 @@ impl Studio {
         if path.exists() {
             bail!("a project called {slug} already exists");
         }
+        install_lib(&self.opts.roots[0]);
         std::fs::write(&path, TEMPLATE.replace("__TITLE__", name.trim())).with_context(|| format!("write {}", path.display()))?;
         self.open(path.clone())?;
         Ok(self.project_id(&path))
@@ -1172,6 +1190,45 @@ impl ai::Host for Studio {
         jpeg(pm, Some(h))
     }
 
+    fn contact_sheet(&self, frames: &[usize], h: u32) -> Result<Vec<u8>> {
+        use resvg::tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
+        let (spec, _) = self.snapshot()?;
+        let scale = h as f32 / spec.height as f32;
+        let tw = ((spec.width as f32 * scale).round() as u32).max(1);
+        let gap = 6;
+        let n = frames.len().max(1) as u32;
+        let mut sheet = Pixmap::new(tw * n + gap * (n - 1), h).context("sheet")?;
+        sheet.fill(resvg::tiny_skia::Color::from_rgba8(40, 40, 46, 255));
+        for (i, &f) in frames.iter().enumerate() {
+            let pm = self.render_pixmap(&spec, f)?;
+            let pp = PixmapPaint { quality: FilterQuality::Bilinear, ..PixmapPaint::default() };
+            let x = i as u32 * (tw + gap);
+            sheet.draw_pixmap(0, 0, pm.as_ref(), &pp, Transform::from_translate(x as f32, 0.0).pre_scale(tw as f32 / pm.width() as f32, h as f32 / pm.height() as f32), None);
+        }
+        jpeg(sheet, None)
+    }
+
+    fn lint(&self, frames: &[usize]) -> Result<Vec<String>> {
+        let (spec, _) = self.snapshot()?;
+        let scene = render::Scene { defs: &spec.defs, w: spec.width, h: spec.height, prefix: None };
+        let fps = spec.fps.max(1.0);
+        // Report each problem once, at the first time it shows.
+        let mut seen = std::collections::HashSet::new();
+        let mut out = vec![];
+        for &f in frames {
+            for p in render::lint(&spec, &scene, f.min(spec.frames.len().saturating_sub(1))) {
+                if seen.insert(p.clone()) {
+                    out.push(format!("{:.1} s: {p}", f as f64 / fps));
+                }
+            }
+            if out.len() >= 30 {
+                out.push("(more not shown)".into());
+                break;
+            }
+        }
+        Ok(out)
+    }
+
     fn meta(&self) -> serde_json::Value {
         Studio::meta(self)
     }
@@ -1217,7 +1274,8 @@ pub fn thumb(args: Vec<String>) -> Result<()> {
     crate::text::load(&fonts)?;
     let sc = Scene::new(scene, cmd);
     let raw = Studio::build(&sc)?;
-    let spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
+    let mut spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
+            spec.fold_motion_blur();
     if spec.frames.is_empty() {
         bail!("the spec has no frames");
     }

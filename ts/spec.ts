@@ -8,7 +8,10 @@
 
 export type Paint = string | Gradient;
 export interface Gradient {
-  kind: "radial" | "linear";
+  /** radial (cx, cy, r), linear (x0,y0 -> x1,y1), conic (cx, cy, angle: a sweep around the centre),
+   *  noise (scale px, seed, octaves, time: animated organic texture; stops map the noise 0..1). */
+  kind: "radial" | "linear" | "conic" | "noise";
+  angle?: number; scale?: number; seed?: number; octaves?: number; time?: number;
   cx?: number; cy?: number; r?: number;
   x0?: number; y0?: number; x1?: number; y1?: number;
   /** coordinates are fractions of the painted box's size */
@@ -18,13 +21,48 @@ export interface Gradient {
 export interface Shadow { dx?: number; dy?: number; blur?: number; spread?: number; color: string }
 export interface Border { w: number; color: string }
 /** translate(tx,ty) rotate(rot deg) scale(scale) about origin (fraction of own size). */
-export interface Fx { /** position:absolute inside a box (x,y,anchor vs its border box) */ abs?: boolean; tx?: number; ty?: number; scale?: number; rot?: number; origin?: [number, number]; opacity?: number }
+export interface Fx { /** position:absolute inside a box (x,y,anchor vs its border box) */ abs?: boolean; tx?: number; ty?: number; scale?: number; rot?: number; origin?: [number, number]; opacity?: number;
+  /** How the node mixes with what is under it (light leaks: screen/add; shadows: multiply). */
+  blend?: Blend }
+export type Blend = "normal" | "multiply" | "screen" | "overlay" | "darken" | "lighten" | "colorDodge" | "colorBurn" | "hardLight" | "softLight" | "difference" | "exclusion" | "hue" | "saturation" | "color" | "luminosity" | "add";
+/** One image effect on a group; every field present applies, in order: shadow, blur, colour, glow. */
+export interface Effect {
+  blur?: number; brightness?: number; contrast?: number; saturate?: number; hue?: number;
+  tint?: string; tintAmount?: number; invert?: number;
+  /** Bloom: bright parts bleed light. radius px, strength (1 normal), threshold 0..1 (0 = all glows), optional colour. */
+  glow?: { radius?: number; strength?: number; threshold?: number; color?: string };
+  /** Drop shadow of the group's silhouette. */
+  shadow?: Shadow;
+}
+/** Whole-frame finishing (colour grade). On the spec, or as a { t: "post" } node in a frame to animate it. */
+export interface Post {
+  exposure?: number; contrast?: number; saturation?: number; temperature?: number; tint?: number; lift?: number;
+  /** .cube 3D LUT file (assets path) and how much of it (0..1). */
+  lut?: string; lutMix?: number;
+  bloom?: { radius?: number; strength?: number; threshold?: number; color?: string };
+  /** Film grain 0.02-0.15 and grain size px; vignette 0..1 (+ vignetteSize 0..1); chroma = RGB split px at the edges. */
+  grain?: number; grainSize?: number; vignette?: number; vignetteSize?: number; chroma?: number;
+}
+export interface PostNode extends Post { t: "post" }
+/** Native vector shape from SVG path data (arcs ok). trim [start, end, offset?] draws part of the outline (draw-on). */
+export interface PathNode extends Fx {
+  t: "path"; d: string; x?: number; y?: number; fill?: Paint;
+  stroke?: { w?: number; color: Paint; cap?: "butt" | "round" | "square"; join?: "miter" | "round" | "bevel"; dash?: number[]; dashOffset?: number };
+  trim?: [number, number] | [number, number, number];
+}
+/** One letter / word / line of split text, about its centre. */
+export interface UnitFx { tx?: number; ty?: number; scale?: number; rot?: number; opacity?: number; color?: string }
 type Quad = [number, number, number, number];
 
 export interface GroupNode extends Fx {
   t: "group"; ox?: number; oy?: number; clip?: { x: number; y: number; w: number; h: number; r?: number }; children: Node[];
   /** Names a top-level group as a layer ("Sky", "Castle"): the studio lists, hides and edits layers one at a time. */
   layer?: string;
+  /** Image effects on the whole group, applied in order: [{ blur: 8 }, { glow: { radius: 30, threshold: 0.6 } }]. */
+  effects?: Effect[];
+  /** Matte: the group shows only where this node is drawn (alpha), bright (luma), or the reverse (invert, invertLuma).
+   *  Text as mask = video inside letters; a moving rect = wipe; maskFeather softens the edge (px). */
+  mask?: Node; maskMode?: "alpha" | "luma" | "invert" | "invertLuma"; maskFeather?: number;
   /** Multiplane depth in px behind the screen plane (negative = in front). Seen through the frame's camera:
    *  parallax, depth of field, fog. With the camera at rest the plane looks exactly as drawn. */
   depth?: number;
@@ -93,6 +131,8 @@ export interface BoxNode extends Fx {
   children?: Node[];
   /** overflow:hidden with the box's radius */
   clip?: boolean;
+  /** Frosted glass: blur/recolour what is behind the box inside its shape, e.g. { blur: 30, saturate: 1.4 }. */
+  backdrop?: Effect;
 }
 export interface TextNode extends Fx {
   t: "text";
@@ -101,9 +141,22 @@ export interface TextNode extends Fx {
   align?: "left" | "center" | "right"; wrap?: boolean;
   bg?: { fill: string; pad?: [number, number]; r?: number };
   shadow?: Shadow;
+  /** Letter fill paint (gradient, conic, noise) over the whole text block; overrides color. */
+  fill?: Paint;
+  /** Outline { w, color }; with fill "transparent" = hollow text. */
+  stroke?: { w: number; color: string };
+  /** Kinetic type: animate letters ("char"), words or lines one by one. each[i] = unit i (anim.mjs splitIn builds it).
+   *  Kerning and wrapping stay; whitespace is not a unit. */
+  split?: "char" | "word" | "line"; each?: UnitFx[];
   x?: number; y?: number; w?: number; anchor?: [number, number]; margin?: Quad;
 }
-export interface VideoNode extends Fx { t: "video"; src: string; x?: number; y?: number; w: number; h: number; time: number; loop?: boolean; fit?: "contain" | "cover" | "fill"; margin?: Quad }
+export interface VideoNode extends Fx {
+  t: "video"; src: string; x?: number; y?: number; w: number; h: number; time: number; loop?: boolean; fit?: "contain" | "cover" | "fill"; margin?: Quad;
+  /** Green/blue screen removal. */
+  key?: { color?: string; tolerance?: number; softness?: number; spill?: boolean };
+  /** Part of the source: [x, y, w, h] fractions 0..1. */
+  crop?: [number, number, number, number];
+}
 /** Per-part override, keyed by glTF node / mesh name. `offset` is in model units, `rot` in degrees about the part's centre. */
 export interface PartFx { offset?: [number, number, number]; rot?: [number, number, number]; color?: string; emissive?: string; roughness?: number; metallic?: number; hidden?: boolean }
 /** A light in view space (x right, y up, z toward the camera). Sun: `dir` toward the light, soft shadows from `angle` (degrees). Point: `pos` in bounding-sphere radii from the model's centre, no shadows. */
@@ -143,7 +196,7 @@ export interface ModelNode extends Fx {
   margin?: Quad;
 }
 export interface UseNode { t: "use"; id: string }
-export type Node = GroupNode | CameraNode | ParticlesNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
+export type Node = GroupNode | CameraNode | ParticlesNode | PostNode | PathNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
 
 export interface AudioTrack { src: string; atMs?: number; volume?: number; envelope?: [number, number][]; trimMs?: number }
 /** `encoder`: "x264" (default), "auto" (first working hardware encoder), "nvenc", "amf", "qsv", "mf" or an ffmpeg encoder name. */
@@ -154,6 +207,10 @@ export interface Spec {
   frames: Node[][];
   audio?: AudioTrack[];
   encode?: Encode;
+  /** Whole-video finishing grade. */
+  post?: Post;
+  /** Motion blur: `frames` holds `samples` sub-frames per output frame (build with anim.mjs motionBlurFrames). */
+  motionBlur?: { samples: number };
 }
 
 /** Drop falsy entries so `cond && node` reads like JSX. */
