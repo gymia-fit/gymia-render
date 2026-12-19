@@ -54,31 +54,52 @@ Other flags: `--threads N`, `--no-audio`, `--ffmpeg PATH`, `--raw` / `--raw-yuv`
 A local preview app, started from the same binary:
 
 ```sh
-gymia-render studio examples/title-card.mjs
+gymia-render studio examples
 ```
 
 ![gymia-render studio](docs/studio.png)
 
+- **Projects.** The studio opens on a grid of every scene in the folders you pass
+  (the current folder if you pass none), each with a thumbnail. Each project has
+  its own URL (`/p/intro.mjs#f=120`), so links, back and forward work. "New
+  project" starts a scene from a template.
 - **Live reload.** Save the scene and the preview updates. Errors appear over the
   preview while the last good version stays on screen.
 - **Timeline.** Scrub, play at full frame rate, step one frame at a time and loop.
 - **Sound.** The scene's audio tracks are mixed for the preview and play in sync
   with the picture, with a waveform on the timeline and a mute button.
+- **Assets.** The 3D models, images, videos and sounds in the project's folder,
+  with the ones the video uses marked. Open one to view it (turn 3D models by
+  dragging, play videos and sounds), replace the file, or add new ones.
 - **Safe zones.** For 9:16 video, an overlay marks the area TikTok, Reels and
   Shorts keep clear of their buttons and captions (approximate).
-- **Export.** Render the MP4 with one click, watch it in the side panel, or save
-  the current frame as a full-resolution PNG.
-- **Projects.** Every scene in the scene's folder (or in the folders you pass, as
-  in `gymia-render studio scenes/`) is listed on the left. Each one has its own
-  URL (`/?p=intro.mjs#f=120`), so links, back and forward work. "New project"
-  starts a scene from a template.
-- **Ask AI.** Describe a change and Claude edits the scene, checks it loads and
-  looks at the frames it changed. It reads and edits code only through
-  [codemap](https://github.com/gymia-fit/codemap) (a map of signatures, then one
-  declaration at a time), so it never reads whole files. Needs `codemap` on PATH
-  (`cargo install --git https://github.com/gymia-fit/codemap`) and Anthropic
-  credentials (`ant auth login`, or `ANTHROPIC_API_KEY`); API usage is billed to
-  your Anthropic account. Build without it: `--no-default-features`.
+- **Export.** Render the MP4 with one click, watch it and download it.
+- **Edit with AI.** Describe a change and Claude edits the scene, checks it loads
+  and looks at the frames it changed. Select a part of the timeline to change
+  only that part, or open an asset and choose "Change with AI". It reads and
+  edits code only through [codemap](https://github.com/gymia-fit/codemap) (a map
+  of signatures, then one declaration at a time), so it never reads whole files.
+  Needs `codemap` on PATH (`cargo install --git https://github.com/gymia-fit/codemap`)
+  and an Anthropic API key, entered in Settings (saved in your user config
+  folder) or set as `ANTHROPIC_API_KEY`. API usage is billed to your Anthropic
+  account. Build without it: `--no-default-features`.
+
+### Desktop app (Windows)
+
+The studio also ships as an installable app: it keeps your projects in
+`Documents\Gymia Render` (starting you off with one) and opens in its own window.
+Build the installer from `desktop/` with the [Tauri CLI](https://v2.tauri.app):
+
+```sh
+cargo install tauri-cli --version "^2" --locked
+cd desktop
+cargo tauri build
+```
+
+This builds `gymia-render` too and writes the installers to
+`desktop/target/release/bundle/` (`nsis/*-setup.exe` and `msi/*.msi`). Like the
+command line, the app needs `ffmpeg` on PATH to export MP4s, Node.js for `.mjs`
+scenes, and `codemap` for Edit with AI.
 
 The scene can be a spec JSON file or a script. Scripts (`.mjs`, `.js`, or `.ts` on
 Node 22.6+) run again on every save, with `GYMIA_RENDER_STUDIO=1` set, and print

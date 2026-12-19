@@ -9,6 +9,7 @@
     --bg: #0d0e12;
     --panel: #15171d;
     --panel-2: #1c1f27;
+    --panel-3: #232733;
     --line: #262a34;
     --text: #e8eaf0;
     --muted: #8b91a1;
@@ -18,7 +19,7 @@
     --ok: #3ccf8e;
     --warn: #f5b544;
     --err: #ff5d6c;
-    --radius: 10px;
+    --radius: 12px;
     --mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
@@ -26,41 +27,113 @@
   body {
     background: var(--bg); color: var(--text);
     font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    display: grid; grid-template-rows: 48px 1fr auto; grid-template-columns: 220px 1fr 340px;
-    grid-template-areas: "top top top" "projects stage side" "projects transport side";
-    overflow: hidden;
+    display: grid; grid-template-rows: 52px 1fr; overflow: hidden;
+    -webkit-font-smoothing: antialiased;
   }
   button { font: inherit; color: inherit; }
+  [hidden] { display: none !important; }
   .tabular { font-variant-numeric: tabular-nums; }
+  a { color: var(--accent-2); }
+
+  /* buttons */
+  .primary {
+    height: 36px; padding: 0 16px; border: 0; border-radius: 9px; background: var(--accent); color: #fff; font-weight: 600;
+    cursor: pointer; transition: background-color .12s, transform .12s; white-space: nowrap;
+  }
+  .primary:hover { background: var(--accent-2); }
+  .primary:active { transform: scale(0.97); }
+  .primary:disabled { background: var(--panel-2); color: var(--faint); cursor: default; transform: none; }
+  .secondary {
+    height: 36px; padding: 0 14px; border: 1px solid var(--line); border-radius: 9px; background: transparent; color: var(--text);
+    cursor: pointer; transition: background-color .12s, transform .12s; white-space: nowrap; text-decoration: none;
+    display: inline-grid; place-items: center;
+  }
+  .secondary:hover { background: var(--panel-2); }
+  .secondary:active { transform: scale(0.97); }
+  .tertiary { border: 0; background: transparent; color: var(--accent-2); cursor: pointer; padding: 6px 8px; border-radius: 8px; white-space: nowrap; }
+  .tertiary:hover { background: var(--panel-2); }
+  .tertiary.danger { color: var(--err); }
+  .icon-btn {
+    width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px;
+    background: transparent; color: var(--text); cursor: pointer; transition: background-color .12s, transform .12s; flex: none;
+  }
+  .icon-btn:hover { background: var(--panel-2); }
+  .icon-btn:active { transform: scale(0.96); }
+  .icon-btn.play { width: 40px; height: 40px; background: var(--panel-2); }
+  .icon-btn.toggled { color: var(--accent-2); background: #8b6cff1f; }
+  .icon-btn svg { width: 18px; height: 18px; fill: currentColor; }
+  :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 
   /* top bar */
-  header {
-    grid-area: top; display: flex; align-items: center; gap: 14px; padding: 0 16px;
+  header.top {
+    display: flex; align-items: center; gap: 10px; padding: 0 12px 0 18px;
     border-bottom: 1px solid var(--line); background: var(--panel); min-width: 0;
   }
-  .brand { font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; }
+  .brand { font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; color: var(--text); text-decoration: none; }
   .brand span { color: var(--accent-2); }
-  .scene { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
-  .chips { display: flex; gap: 6px; margin-left: auto; flex-wrap: nowrap; }
-  .chip { padding: 3px 9px; border-radius: 999px; background: var(--panel-2); color: var(--muted); white-space: nowrap; }
-  .status { display: flex; align-items: center; gap: 7px; white-space: nowrap; color: var(--muted); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); }
-  .status.live .dot { background: var(--ok); box-shadow: 0 0 0 3px #3ccf8e22; }
-  .status.busy .dot { background: var(--warn); }
-  .status.error .dot { background: var(--err); }
+  .crumb { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--text); font-weight: 600; }
+  .crumb .sep { color: var(--faint); font-weight: 400; }
+  .crumb .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; display: inline-block; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 3px #3ccf8e22; }
+  .dot.busy { background: var(--warn); }
+  .dot.error { background: var(--err); }
+  .top-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; }
 
-  /* stage */
-  main { grid-area: stage; position: relative; overflow: hidden; display: grid; place-items: center; padding: 24px;
-    background:
-      radial-gradient(circle at 50% 40%, #1a1c25 0, transparent 70%),
-      var(--bg); }
-  .frame-wrap { position: relative; box-shadow: 0 20px 60px #0009, 0 0 0 1px var(--line); border-radius: 4px; overflow: hidden; }
-  canvas { display: block; width: 100%; height: 100%; }
+  /* home */
+  .home { overflow: auto; padding: 36px clamp(18px, 5vw, 64px) 64px; }
+  .home h1 { margin: 0 0 22px; font-size: 22px; letter-spacing: -0.02em; text-wrap: balance; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 22px; }
+  .card { display: flex; flex-direction: column; gap: 10px; text-decoration: none; color: var(--text); border-radius: var(--radius); cursor: pointer; background: none; border: 0; padding: 0; text-align: left; }
+  .card .thumb {
+    aspect-ratio: 9 / 16; border-radius: var(--radius); background: var(--panel); border: 1px solid var(--line);
+    overflow: hidden; display: grid; place-items: center; transition: border-color .15s, transform .15s; position: relative;
+  }
+  .card .thumb img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .card:hover .thumb { border-color: #3a3f4d; transform: translateY(-2px); }
+  .card:active .thumb { transform: scale(0.99); }
+  .card .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2px; }
+  .card .sub { color: var(--faint); font-size: 12px; margin-top: -8px; padding: 0 2px; min-height: 17px; }
+  .card.new .thumb { border-style: dashed; color: var(--muted); background: transparent; }
+  .card.new .thumb span { display: grid; justify-items: center; gap: 8px; }
+  .card.new .thumb svg { width: 28px; height: 28px; fill: currentColor; }
+  .card.new:hover .thumb { color: var(--text); border-color: var(--accent); }
+  .shimmer { position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, #ffffff08 50%, transparent 70%) var(--panel); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  .thumb .fail { color: var(--faint); font-size: 12px; padding: 12px; text-align: center; }
+
+  /* editor */
+  .editor {
+    display: grid; min-height: 0;
+    grid-template-columns: 248px minmax(0, 1fr) 360px; grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas: "assets stage ai" "assets transport ai";
+  }
+  .panel { background: var(--panel); overflow: auto; display: flex; flex-direction: column; min-height: 0; }
+  .panel-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 14px 8px; min-height: 48px; }
+  .panel-head h2 { margin: 0; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+
+  .assets { grid-area: assets; border-right: 1px solid var(--line); }
+  .asset-group { padding: 4px 8px 10px; }
+  .asset-group h3 { margin: 6px 6px 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+  .asset { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px; border: 0; background: transparent; border-radius: 9px; cursor: pointer; text-align: left; transition: background-color .12s; }
+  .asset:hover { background: var(--panel-2); }
+  .asset .ic { width: 40px; height: 40px; border-radius: 7px; background: var(--panel-3); flex: none; overflow: hidden; display: grid; place-items: center; color: var(--muted); }
+  .asset .ic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .asset .ic svg { width: 18px; height: 18px; fill: currentColor; }
+  .asset .nm { min-width: 0; flex: 1; }
+  .asset .nm b { display: block; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .asset .nm small { color: var(--faint); font-size: 11.5px; }
+  .asset .nm small.used { color: var(--ok); }
+  .assets .empty-note { color: var(--faint); padding: 8px 14px; }
+
+  .stage { grid-area: stage; position: relative; overflow: hidden; display: grid; place-items: center; padding: 24px;
+    background: radial-gradient(circle at 50% 40%, #1a1c25 0, transparent 70%), var(--bg); }
+  .frame-wrap { position: relative; box-shadow: 0 20px 60px #0009, 0 0 0 1px var(--line); border-radius: 6px; overflow: hidden; }
+  canvas#canvas { display: block; width: 100%; height: 100%; }
   .safe { position: absolute; inset: 0; pointer-events: none; display: none; }
   .safe.on { display: block; }
   .safe .zone { position: absolute; border: 1.5px dashed #ffffffb0; border-radius: 6px; box-shadow: 0 0 0 9999px #00000059; }
-  .safe .label { position: absolute; left: 8px; top: 6px; font-size: 11px; color: #fff; background: #0008; padding: 1px 6px; border-radius: 4px; }
-  .empty { color: var(--muted); text-align: center; max-width: 380px; }
+  .stage .empty { color: var(--muted); text-align: center; max-width: 380px; }
   .error-box {
     position: absolute; left: 24px; right: 24px; bottom: 24px; max-height: 45%; overflow: auto;
     background: #2a1218f2; border: 1px solid #ff5d6c66; border-radius: var(--radius); padding: 14px 16px; display: none;
@@ -68,261 +141,308 @@
   .error-box.on { display: block; }
   .error-box h3 { margin: 0 0 6px; font-size: 13px; color: var(--err); }
   .error-box pre { margin: 0; font: 12px/1.5 var(--mono); white-space: pre-wrap; color: #ffd6da; }
-  .error-box p { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
 
   /* transport */
   .transport { grid-area: transport; border-top: 1px solid var(--line); background: var(--panel); padding: 10px 16px 12px; }
   .scrub { position: relative; height: 28px; cursor: pointer; touch-action: none; }
+  .scrub.selecting { cursor: col-resize; }
   .wave { position: absolute; left: 0; top: 4px; width: 100%; height: 20px; pointer-events: none; opacity: 0.9; }
   .track { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--panel-2); }
   .fill { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--accent); }
+  .range { position: absolute; top: 2px; height: 24px; border-radius: 5px; background: #f5b54429; border: 1.5px solid var(--warn); pointer-events: none; }
   .ticks { position: absolute; inset: 0; pointer-events: none; }
   .ticks i { position: absolute; top: 20px; width: 1px; height: 5px; background: var(--faint); }
   .ticks b { position: absolute; top: 0; font: 10px var(--mono); color: var(--faint); transform: translateX(-50%); font-weight: 400; }
   .head { position: absolute; top: 6px; width: 14px; height: 16px; margin-left: -7px; border-radius: 4px; background: #fff; box-shadow: 0 1px 4px #0008; }
   .hover-tip { position: absolute; top: -22px; transform: translateX(-50%); font: 11px var(--mono); background: #000c; padding: 1px 6px; border-radius: 4px; display: none; white-space: nowrap; }
   .scrub:hover .hover-tip { display: block; }
+  .scrub.has-wave .ticks b { display: none; }
   .controls { display: flex; align-items: center; gap: 6px; margin-top: 6px; min-width: 0; }
-  @media (max-width: 1100px) { #frameNo { display: none; } }
-  .icon-btn {
-    width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px;
-    background: transparent; color: var(--text); cursor: pointer; transition: background-color .12s, transform .12s;
-  }
-  .icon-btn:hover { background: var(--panel-2); }
-  .icon-btn:active { transform: scale(0.96); }
-  .icon-btn.play { width: 40px; height: 40px; background: var(--panel-2); }
-  .icon-btn.toggled { color: var(--accent-2); background: #8b6cff1f; }
-  .icon-btn svg { width: 18px; height: 18px; fill: currentColor; }
   .time { font: 13px var(--mono); margin-left: 8px; white-space: nowrap; }
   .time .dim { color: var(--faint); }
   .spacer { flex: 1; }
-  .perf { color: var(--faint); font-size: 12px; margin-right: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .pill { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line); background: transparent; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; color: var(--muted); white-space: nowrap; transition: background-color .12s, color .12s; }
+  .pill:hover { background: var(--panel-2); color: var(--text); }
+  .pill.toggled { border-color: var(--warn); color: var(--warn); background: #f5b5441a; }
+  .pill svg { width: 15px; height: 15px; fill: currentColor; }
   select {
     background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px;
     height: 32px; padding: 0 8px; font: inherit; cursor: pointer;
   }
 
-  /* projects */
-  nav.projects { grid-area: projects; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 16px 10px; display: flex; flex-direction: column; gap: 2px; }
-  nav.projects h2 { margin: 0 6px 10px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
-  .project { display: block; padding: 7px 8px; border-radius: 8px; color: var(--muted); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .12s, color .12s; }
-  .project:hover { background: var(--panel-2); color: var(--text); }
-  .project.open { background: #8b6cff1f; color: var(--text); }
-  .project small { display: block; color: var(--faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
-  .tertiary { border: 0; background: transparent; color: var(--accent-2); cursor: pointer; padding: 7px 8px; text-align: left; border-radius: 8px; font: inherit; }
-  .tertiary:hover { background: var(--panel-2); }
-  .tertiary:disabled { color: var(--faint); cursor: default; background: transparent; }
-  .new-form { display: none; padding: 4px; gap: 6px; flex-direction: column; }
-  .new-form.on { display: flex; }
-  .field { width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
-  .field:focus { outline: none; border-color: var(--accent); }
-
   /* AI */
-  .ai-log { display: flex; flex-direction: column; gap: 8px; max-height: 42vh; overflow: auto; margin-bottom: 10px; }
-  .ai-log:empty { display: none; }
-  .msg { padding: 8px 10px; border-radius: 9px; white-space: pre-wrap; word-break: break-word; }
+  .ai { grid-area: ai; border-left: 1px solid var(--line); }
+  .ai-body { display: flex; flex-direction: column; gap: 10px; padding: 0 14px 14px; flex: 1; min-height: 0; }
+  .ai-log { display: flex; flex-direction: column; gap: 8px; overflow: auto; flex: 1; min-height: 60px; }
+  .ai-intro { color: var(--muted); padding: 4px 2px; }
+  .ai-intro ul { margin: 8px 0 0; padding-left: 18px; color: var(--faint); }
+  .msg { padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
   .msg.user { background: #8b6cff26; align-self: flex-end; max-width: 92%; }
   .msg.assistant { background: var(--panel-2); }
-  .msg.done { color: var(--muted); padding: 0 2px; }
   .msg.error { background: #2a1218; color: #ffd6da; font: 12px/1.5 var(--mono); }
   .step { font: 11.5px/1.45 var(--mono); color: var(--muted); padding: 0 2px; white-space: pre-wrap; word-break: break-word; }
   .step b { color: var(--accent-2); font-weight: 500; }
   .step.result { color: var(--faint); padding-left: 14px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--panel-2); color: var(--text); font-size: 12px; }
+  .chip.part { background: #f5b5441f; color: var(--warn); }
+  .chip.asset { background: #8b6cff26; color: var(--accent-2); }
+  .chip button { width: 20px; height: 20px; border-radius: 50%; border: 0; background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center; }
+  .chip button:hover { background: #ffffff14; }
   .composer { position: relative; }
-  .composer textarea { resize: none; min-height: 76px; max-height: 220px; padding-right: 46px; display: block; line-height: 1.45; }
-  .send { position: absolute; right: 8px; bottom: 8px; width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--accent-2); display: grid; place-items: center; cursor: pointer; transition: background-color .12s, transform .12s; }
-  .send:hover { background: var(--panel-2); }
+  .field { width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; }
+  .field:focus { outline: none; border-color: var(--accent); }
+  .composer textarea { resize: none; min-height: 84px; max-height: 220px; padding-right: 48px; display: block; line-height: 1.45; }
+  .send { position: absolute; right: 8px; bottom: 8px; width: 34px; height: 34px; border-radius: 9px; border: 0; background: var(--panel-3); color: var(--accent-2); display: grid; place-items: center; cursor: pointer; transition: background-color .12s, transform .12s; }
+  .send:hover { background: #8b6cff33; }
   .send:active { transform: scale(0.96); }
-  .send:disabled { color: var(--faint); cursor: default; }
+  .send:disabled { color: var(--faint); background: var(--panel-2); cursor: default; }
   .send svg { width: 16px; height: 16px; fill: currentColor; }
-  .ai-row { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
-  .ai-row .note { margin: 0 0 0 4px; flex: 1; }
-  .ai-row .tertiary { padding: 4px 8px; font-size: 12px; }
-  .working { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); margin-right: 6px; animation: pulse 1s ease-in-out infinite; }
+  .hint { color: var(--faint); font-size: 12px; display: flex; align-items: center; gap: 6px; min-height: 20px; }
+  .hint.err { color: var(--err); }
+  .working { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); animation: pulse 1s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .3; } }
+  .setup { margin: 4px 0; padding: 16px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--muted); display: grid; gap: 12px; justify-items: start; }
 
-  /* side panel */
-  aside { grid-area: side; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 18px; }
-  section h2 { margin: 0 0 10px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
-  .primary {
-    width: 100%; height: 40px; border: 0; border-radius: 9px; background: var(--accent); color: #fff; font-weight: 600;
-    cursor: pointer; transition: background-color .12s, transform .12s;
+  /* dialogs */
+  dialog {
+    border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--text); padding: 0;
+    width: min(520px, calc(100vw - 32px)); box-shadow: 0 30px 80px #000a;
   }
-  .primary:hover { background: var(--accent-2); }
-  .primary:active { transform: scale(0.98); }
-  .primary:disabled { background: var(--panel-2); color: var(--faint); cursor: default; transform: none; }
-  .secondary {
-    width: 100%; height: 36px; border: 1px solid var(--line); border-radius: 9px; background: transparent; color: var(--text);
-    cursor: pointer; transition: background-color .12s; text-decoration: none; display: grid; place-items: center;
-  }
-  .secondary:hover { background: var(--panel-2); }
-  .progress { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; margin-top: 10px; display: none; }
-  .progress.on { display: block; }
-  .progress div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
-  .note { color: var(--muted); font-size: 12px; margin-top: 8px; word-break: break-all; }
-  .note.err { color: var(--err); white-space: pre-wrap; font-family: var(--mono); word-break: normal; }
-  .note.warn { color: var(--warn); }
-  .result { display: none; margin-top: 12px; }
-  .result.on { display: block; }
-  .result video { width: 100%; border-radius: 8px; background: #000; max-height: 340px; }
-  .result .row { display: flex; gap: 8px; margin-top: 8px; }
-  dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; }
-  dt { color: var(--faint); }
-  dd { margin: 0; color: var(--muted); word-break: break-all; }
-  .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; color: var(--muted); }
-  kbd { justify-self: start; font: 11px var(--mono); padding: 1px 6px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); white-space: nowrap; }
+  dialog.wide { width: min(860px, calc(100vw - 32px)); }
+  dialog::backdrop { background: #05060acc; backdrop-filter: blur(3px); }
+  .dlg-head { display: flex; align-items: center; gap: 10px; padding: 16px 16px 0 20px; }
+  .dlg-head h2 { margin: 0; font-size: 16px; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dlg-body { padding: 14px 20px; display: grid; gap: 12px; }
+  .dlg-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 6px 20px 18px; }
+  .dlg-foot .left { margin-right: auto; }
+  label.lbl { font-weight: 600; font-size: 13px; }
+  .help { color: var(--muted); font-size: 12.5px; margin: 0; }
+  .help.err { color: var(--err); }
+  .help code { font: 12px var(--mono); background: var(--panel-2); padding: 1px 5px; border-radius: 5px; color: var(--text); word-break: break-all; }
+  .row-ok { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; }
+  .meta-line { color: var(--faint); font-size: 12.5px; }
+  .meta-line .used { color: var(--ok); }
+  .preview { background: #0a0b0f; border-radius: 12px; display: grid; place-items: center; min-height: 260px; max-height: 62vh; overflow: hidden; position: relative; }
+  .preview img, .preview video { max-width: 100%; max-height: 62vh; display: block; }
+  .preview .model { cursor: grab; touch-action: none; user-select: none; -webkit-user-drag: none; }
+  .preview .model:active { cursor: grabbing; }
+  .preview .drag-hint { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); font-size: 12px; color: var(--muted); background: #000a; padding: 3px 10px; border-radius: 999px; pointer-events: none; }
+  .preview audio { width: min(460px, 90%); }
+  .preview .audio-art { display: grid; justify-items: center; gap: 18px; padding: 30px 0; color: var(--muted); }
+  .preview .audio-art svg { width: 56px; height: 56px; fill: currentColor; }
+  .render-progress { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+  .render-progress div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  #renderVideo { width: 100%; max-height: 62vh; border-radius: 10px; background: #000; }
+  a.primary { display: inline-grid; place-items: center; text-decoration: none; }
 
-  @media (max-width: 900px) {
-    body { grid-template-columns: 1fr; grid-template-rows: 48px auto 1fr auto auto; grid-template-areas: "top" "projects" "stage" "transport" "side"; overflow: auto; }
-    nav.projects { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px; }
-    nav.projects h2 { display: none; }
-    main { min-height: 70vh; }
-    aside { border-left: 0; border-top: 1px solid var(--line); }
-    .chips { display: none; }
+  @media (max-width: 1100px) {
+    .editor { grid-template-columns: 210px minmax(0, 1fr) 300px; }
   }
-  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+  @media (max-width: 860px) {
+    body { overflow: auto; grid-template-rows: 52px auto; height: auto; min-height: 100%; }
+    .editor { min-height: auto; grid-template-columns: 1fr; grid-template-rows: 60vh auto auto auto; grid-template-areas: "stage" "transport" "ai" "assets"; }
+    .assets, .ai { border: 0; border-top: 1px solid var(--line); overflow: visible; }
+    .ai-body { flex: none; }
+    .ai-log { max-height: 50vh; flex: none; }
+  }
+  @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">gymia-render <span>studio</span></div>
-  <div class="scene" id="scene">Loading…</div>
-  <div class="chips" id="chips"></div>
-  <div class="status" id="status"><span class="dot"></span><span id="statusText">Connecting</span></div>
+<header class="top">
+  <a class="brand" href="/" data-nav>gymia-render <span>studio</span></a>
+  <div class="crumb" id="crumb" hidden>
+    <span class="sep">/</span><span class="name" id="projName"></span><span class="dot" id="statusDot" title="Live"></span>
+  </div>
+  <div class="top-actions">
+    <button class="primary" id="renderBtn" hidden>Render video</button>
+    <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">
+      <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.5 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
+    </button>
+  </div>
 </header>
 
-<nav class="projects" id="projectsNav" aria-label="Projects">
-  <h2>Projects</h2>
-  <div id="projectList"></div>
-  <button class="tertiary" id="newBtn">+ New project</button>
-  <form class="new-form" id="newForm">
-    <input class="field" id="newName" placeholder="Project name" maxlength="60" autocomplete="off">
-    <div class="note err" id="newErr" hidden></div>
-  </form>
-</nav>
+<!-- ============ home ============ -->
+<section class="home" id="home" hidden>
+  <h1>Projects</h1>
+  <div class="grid" id="grid"></div>
+</section>
 
-<main id="stage">
-  <div class="frame-wrap" id="frameWrap" hidden>
-    <canvas id="canvas"></canvas>
-    <div class="safe" id="safe"><div class="zone" id="safeZone"><span class="label">Safe zone (approx.)</span></div></div>
-  </div>
-  <div class="empty" id="empty">Waiting for the scene…</div>
-  <div class="error-box" id="errorBox">
-    <h3>Scene error</h3>
-    <pre id="errorText"></pre>
-    <p>Fix the scene and save. The preview reloads by itself and keeps showing the last good version until then.</p>
-  </div>
-</main>
+<!-- ============ editor ============ -->
+<section class="editor" id="editor" hidden>
+  <aside class="panel assets" aria-label="Assets">
+    <div class="panel-head"><h2>Assets</h2><button class="tertiary" id="addAsset">Add</button></div>
+    <input type="file" id="assetFile" hidden accept=".glb,.gltf,.png,.jpg,.jpeg,.webp,.svg,.gif,.hdr,.mp4,.mov,.webm,.mkv,.m4v,.wav,.mp3,.m4a,.aac,.ogg,.flac,.opus">
+    <div id="assetList"></div>
+  </aside>
 
-<div class="transport">
-  <div class="scrub" id="scrub">
-    <canvas class="wave" id="wave" hidden></canvas>
-    <div class="track"></div>
-    <div class="ticks" id="ticks"></div>
-    <div class="fill" id="fill"></div>
-    <div class="head" id="head"></div>
-    <div class="hover-tip" id="tip"></div>
-  </div>
-  <div class="controls">
-    <button class="icon-btn" id="toStart" title="Go to start (Home)" aria-label="Go to start">
-      <svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg>
-    </button>
-    <button class="icon-btn" id="prev" title="Previous frame (←)" aria-label="Previous frame">
-      <svg viewBox="0 0 24 24"><path d="M15.5 5v14L6 12z"/></svg>
-    </button>
-    <button class="icon-btn play" id="play" title="Play / pause (Space)" aria-label="Play">
-      <svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4.5v15L19.5 12z"/></svg>
-    </button>
-    <button class="icon-btn" id="next" title="Next frame (→)" aria-label="Next frame">
-      <svg viewBox="0 0 24 24"><path d="M8.5 5v14L18 12z"/></svg>
-    </button>
-    <button class="icon-btn" id="toEnd" title="Go to end (End)" aria-label="Go to end">
-      <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg>
-    </button>
-    <div class="time tabular" id="time">00:00.00 <span class="dim">/ 00:00.00</span></div>
-    <div class="time tabular" id="frameNo"><span class="dim">frame</span> 0</div>
-    <div class="spacer"></div>
-    <div class="perf tabular" id="perf"></div>
-    <button class="icon-btn toggled" id="loop" title="Loop (L)" aria-label="Loop" aria-pressed="true">
-      <svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z"/></svg>
-    </button>
-    <button class="icon-btn" id="mute" title="Mute (M)" aria-label="Mute" aria-pressed="false" hidden>
-      <svg viewBox="0 0 24 24" id="muteIcon"></svg>
-    </button>
-    <button class="icon-btn" id="safeBtn" title="Safe zones for vertical video (S)" aria-label="Safe zones" aria-pressed="false">
-      <svg viewBox="0 0 24 24"><path d="M3 3h6v2H5v4H3zm12 0h6v6h-2V5h-4zM3 15h2v4h4v2H3zm16 0h2v6h-6v-2h4z"/></svg>
-    </button>
-    <select id="quality" title="Preview quality">
-      <option value="0.5">Half res</option>
-      <option value="1">Full res</option>
-    </select>
-  </div>
-</div>
+  <main class="stage" id="stage">
+    <div class="frame-wrap" id="frameWrap" hidden>
+      <canvas id="canvas"></canvas>
+      <div class="safe" id="safe"><div class="zone" id="safeZone"></div></div>
+    </div>
+    <div class="empty" id="empty">Loading…</div>
+    <div class="error-box" id="errorBox">
+      <h3>This version doesn't load</h3>
+      <pre id="errorText"></pre>
+    </div>
+  </main>
 
-<aside>
-  <section id="aiSection" hidden>
-    <h2>Ask AI</h2>
-    <div class="ai-log" id="aiLog" aria-live="polite"></div>
-    <form class="composer" id="aiForm">
-      <textarea class="field" id="aiPrompt" rows="3" placeholder="Describe a change, e.g. “Make the title bounce in and add a third chip”"></textarea>
-      <button class="send" id="aiSend" type="submit" title="Send (Enter)" aria-label="Send">
-        <svg viewBox="0 0 24 24"><path d="M3 20.5 21 12 3 3.5v6.6L15 12 3 13.9z"/></svg>
+  <div class="transport">
+    <div class="scrub" id="scrub">
+      <canvas class="wave" id="wave" hidden></canvas>
+      <div class="track"></div>
+      <div class="ticks" id="ticks"></div>
+      <div class="fill" id="fill"></div>
+      <div class="range" id="rangeBox" hidden></div>
+      <div class="head" id="head"></div>
+      <div class="hover-tip" id="tip"></div>
+    </div>
+    <div class="controls">
+      <button class="icon-btn" id="toStart" title="Go to start (Home)" aria-label="Go to start"><svg viewBox="0 0 24 24"><path d="M6 5h2v14H6zM20 5v14L9.5 12z"/></svg></button>
+      <button class="icon-btn" id="prev" title="Previous frame (←)" aria-label="Previous frame"><svg viewBox="0 0 24 24"><path d="M15.5 5v14L6 12z"/></svg></button>
+      <button class="icon-btn play" id="play" title="Play / pause (Space)" aria-label="Play"><svg viewBox="0 0 24 24" id="playIcon"><path d="M7 4.5v15L19.5 12z"/></svg></button>
+      <button class="icon-btn" id="next" title="Next frame (→)" aria-label="Next frame"><svg viewBox="0 0 24 24"><path d="M8.5 5v14L18 12z"/></svg></button>
+      <button class="icon-btn" id="toEnd" title="Go to end (End)" aria-label="Go to end"><svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l10.5-7z"/></svg></button>
+      <div class="time tabular" id="time">00:00.00 <span class="dim">/ 00:00.00</span></div>
+      <div class="spacer"></div>
+      <button class="pill" id="partBtn" title="Drag on the timeline to pick a part to change with AI (P)" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M4 4h2v16H4zm14 0h2v16h-2zM8 11h8v2H8z"/></svg><span>Select part</span>
       </button>
-    </form>
-    <div class="ai-row">
-      <div class="note" id="aiNote">Enter to send, Shift+Enter for a new line.</div>
-      <button class="tertiary" id="aiStop" hidden>Stop</button>
-      <button class="tertiary" id="aiReset" hidden>New chat</button>
+      <button class="icon-btn toggled" id="loop" title="Loop (L)" aria-label="Loop" aria-pressed="true"><svg viewBox="0 0 24 24"><path d="M7 7h10v3l4-4-4-4v3H5v6h2zm10 10H7v-3l-4 4 4 4v-3h12v-6h-2z"/></svg></button>
+      <button class="icon-btn" id="mute" title="Mute (M)" aria-label="Mute" aria-pressed="false" hidden><svg viewBox="0 0 24 24" id="muteIcon"></svg></button>
+      <button class="icon-btn" id="safeBtn" title="Safe zones (S)" aria-label="Safe zones" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 3h6v2H5v4H3zm12 0h6v6h-2V5h-4zM3 15h2v4h4v2H3zm16 0h2v6h-6v-2h4z"/></svg></button>
+      <select id="quality" title="Preview quality" aria-label="Preview quality">
+        <option value="0.5">Fast preview</option>
+        <option value="1">Full quality</option>
+      </select>
     </div>
-  </section>
+  </div>
 
-  <section>
-    <h2>Export</h2>
-    <button class="primary" id="renderBtn" disabled>Render MP4</button>
-    <div class="progress" id="progress"><div id="progressBar"></div></div>
-    <div class="note" id="renderNote">Renders with audio at full quality.</div>
-    <div class="result" id="result">
-      <video id="video" controls playsinline></video>
-      <div class="row">
-        <a class="secondary" id="download" href="/api/output" download>Download MP4</a>
+  <aside class="panel ai" id="aiPanel" aria-label="Edit with AI">
+    <div class="panel-head"><h2>Edit with AI</h2><button class="tertiary" id="aiReset" hidden>New chat</button></div>
+    <div class="ai-body">
+      <div class="setup" id="aiSetup" hidden>
+        <span id="aiSetupText">Add your Anthropic API key to edit this video by describing the change.</span>
+        <button class="secondary" id="aiSetupBtn">Open settings</button>
       </div>
-      <div class="note" id="outPath"></div>
+      <div class="ai-log" id="aiLog" aria-live="polite">
+        <div class="ai-intro" id="aiIntro">
+          Describe a change and the AI edits the video.
+          <ul>
+            <li>Select a part on the timeline to change only that part.</li>
+            <li>Open an asset and choose “Change with AI”.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="chips" id="aiChips" hidden></div>
+      <form class="composer" id="aiForm">
+        <textarea class="field" id="aiPrompt" rows="3" placeholder="e.g. Make the title bounce in and turn it orange"></textarea>
+        <button class="send" id="aiSend" type="submit" title="Send (Enter)" aria-label="Send">
+          <svg viewBox="0 0 24 24"><path d="M3 20.5 21 12 3 3.5v6.6L15 12 3 13.9z"/></svg>
+        </button>
+      </form>
+      <div class="hint" id="aiHint">Enter to send · Shift+Enter for a new line</div>
+      <button class="tertiary" id="aiStop" hidden>Stop</button>
     </div>
-  </section>
+  </aside>
+</section>
 
-  <section>
-    <h2>Frame</h2>
-    <a class="secondary" id="stillBtn" href="#" download>Save this frame as PNG</a>
-  </section>
-
-  <section>
-    <h2>Scene</h2>
-    <dl id="info"></dl>
-  </section>
-
-  <section>
-    <h2>Keys</h2>
-    <div class="keys">
-      <kbd>Space</kbd><span>Play / pause</span>
-      <kbd>← →</kbd><span>Step one frame</span>
-      <kbd>Shift ← →</kbd><span>Step one second</span>
-      <kbd>Home End</kbd><span>Start / end</span>
-      <kbd>L</kbd><span>Loop</span>
-      <kbd>S</kbd><span>Safe zones</span>
-      <kbd>M</kbd><span>Mute</span>
+<!-- ============ dialogs ============ -->
+<dialog id="settingsDlg" aria-labelledby="settingsTitle">
+  <form method="dialog" id="settingsForm">
+    <div class="dlg-head"><h2 id="settingsTitle">Settings</h2></div>
+    <div class="dlg-body">
+      <label class="lbl" for="keyInput">Anthropic API key</label>
+      <input class="field" id="keyInput" type="password" autocomplete="off" spellcheck="false" placeholder="sk-ant-…">
+      <p class="help" id="keyHelp"></p>
+      <div class="row-ok" id="codemapRow"></div>
     </div>
-  </section>
-</aside>
+    <div class="dlg-foot">
+      <button class="tertiary danger left" id="keyRemove" type="button" hidden>Remove key</button>
+      <button class="tertiary" value="cancel" formnovalidate>Cancel</button>
+      <button class="primary" id="settingsSave" type="submit" value="save">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="newDlg" aria-labelledby="newTitle">
+  <form method="dialog" id="newForm">
+    <div class="dlg-head"><h2 id="newTitle">New project</h2></div>
+    <div class="dlg-body">
+      <label class="lbl" for="newName">Name</label>
+      <input class="field" id="newName" maxlength="60" autocomplete="off" placeholder="e.g. Spring promo">
+      <p class="help err" id="newErr" hidden></p>
+    </div>
+    <div class="dlg-foot">
+      <button class="tertiary" value="cancel" formnovalidate>Cancel</button>
+      <button class="primary" type="submit" value="create">Create</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="assetDlg" class="wide" aria-labelledby="assetTitle">
+  <div class="dlg-head">
+    <h2 id="assetTitle"></h2>
+    <button class="icon-btn" id="assetClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6 10.6 12 5 6.4z"/></svg></button>
+  </div>
+  <div class="dlg-body">
+    <div class="meta-line" id="assetMeta"></div>
+    <div class="preview" id="assetPreview"></div>
+  </div>
+  <div class="dlg-foot">
+    <input type="file" id="replaceFile" hidden>
+    <button class="secondary left" id="assetReplace">Replace file</button>
+    <button class="primary" id="assetAi">Change with AI</button>
+  </div>
+</dialog>
+
+<dialog id="renderDlg" class="wide" aria-labelledby="renderTitle">
+  <div class="dlg-head">
+    <h2 id="renderTitle">Your video</h2>
+    <button class="icon-btn" id="renderClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6 10.6 12 5 6.4z"/></svg></button>
+  </div>
+  <div class="dlg-body">
+    <div class="render-progress" id="renderProgress" hidden><div id="renderBar"></div></div>
+    <p class="help" id="renderNote"></p>
+    <video id="renderVideo" controls playsinline hidden></video>
+  </div>
+  <div class="dlg-foot">
+    <a class="primary" id="download" href="/api/output" download hidden>Download</a>
+  </div>
+</dialog>
 
 <script>
 "use strict";
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pretty = (n) => { const s = String(n).replace(/[-_]+/g, " ").trim(); return s.charAt(0).toUpperCase() + s.slice(1); };
+const ago = (secs) => {
+  if (!secs) return "";
+  const d = Date.now() / 1000 - secs;
+  if (d < 60) return "edited just now";
+  if (d < 3600) return `edited ${Math.floor(d / 60)} min ago`;
+  if (d < 86400) return `edited ${Math.floor(d / 3600)} h ago`;
+  return `edited ${new Date(secs * 1000).toLocaleDateString()}`;
+};
+const ICONS = {
+  model: '<path d="M12 2 3 7v10l9 5 9-5V7zm0 2.3 6.5 3.6L12 11.5 5.5 7.9zM5 9.6l6 3.3v6.6l-6-3.3zm8 9.9v-6.6l6-3.3v6.6z"/>',
+  image: '<path d="M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zm1 2v10l4-4 3 3 4-5 3 4V6zm4 1.5a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"/>',
+  video: '<path d="M4 5h12a1 1 0 0 1 1 1v3.5l4-3v11l-4-3V18a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/>',
+  audio: '<path d="M9 18a3 3 0 1 1-2-2.8V5l12-2v12a3 3 0 1 1-2-2.8V6.4l-8 1.4z"/>',
+};
+const KIND_NAMES = { model: "3D models", image: "Images", video: "Videos", audio: "Sounds" };
+const KIND_ONE = { model: "3D model", image: "Image", video: "Video", audio: "Sound" };
+const fmtSize = (b) => b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
+
 const state = {
-  meta: null, version: 0, frame: 0, playing: false, loop: true, safe: false,
-  quality: 0.5, blobs: new Map(), inflight: new Map(), lastDrawn: -1, drawSeq: 0,
-  clock: null, renderMs: [], shownFps: 0, job: null,
+  view: null, meta: null, version: 0, frame: 0, playing: false, loop: true, safe: false,
+  quality: 0.5, blobs: new Map(), inflight: new Map(), drawSeq: 0, clock: null, job: null,
   audioVersion: 0, peaks: null, muted: false, audioOk: false,
-  project: null, projects: [], ai: { since: 0, running: false, timer: 0 },
+  project: null, projects: [], settings: null, assets: [],
+  ai: { since: 0, running: false, timer: 0 }, range: null, selecting: false, assetCtx: null,
+  pollTimer: 0,
 };
 const audio = new Audio();
 audio.preload = "auto";
@@ -336,35 +456,156 @@ const ctx2d = canvas.getContext("2d");
 const fmt = (sec) => {
   const s = Math.max(0, sec);
   const m = Math.floor(s / 60);
-  const r = s - m * 60;
-  return `${String(m).padStart(2, "0")}:${r.toFixed(2).padStart(5, "0")}`;
+  return `${String(m).padStart(2, "0")}:${(s - m * 60).toFixed(2).padStart(5, "0")}`;
 };
 const total = () => state.meta ? state.meta.frames : 0;
 const lastFrame = () => Math.max(0, total() - 1);
 const fps = () => state.meta ? state.meta.fps : 30;
 const previewH = () => state.meta ? Math.round(state.meta.height * state.quality) : 0;
 const key = (f) => `${state.version}:${state.quality}:${f}`;
+const api = async (url, opts) => {
+  const r = await fetch(url, opts);
+  const ct = r.headers.get("Content-Type") || "";
+  const j = ct.includes("json") ? await r.json() : null;
+  if (!r.ok) throw new Error((j && j.error) || `HTTP ${r.status}`);
+  return j;
+};
+const postJson = (url, body) => api(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+
+/* ================= routing ================= */
+const projectPath = (id) => `/p/${id.split("/").map(encodeURIComponent).join("/")}`;
+function routeFromUrl() {
+  const m = /^\/p\/(.+)$/.exec(location.pathname);
+  return m ? { view: "editor", id: m[1].split("/").map(decodeURIComponent).join("/") } : { view: "home" };
+}
+function navigate(url) {
+  history.pushState(null, "", url);
+  route();
+}
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-nav]");
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+  e.preventDefault();
+  navigate(a.getAttribute("href"));
+});
+window.addEventListener("popstate", route);
+
+function route() {
+  const r = routeFromUrl();
+  return r.view === "home" ? showHome() : showEditor(r.id);
+}
+
+/* ================= home ================= */
+let thumbQueue = [];
+let thumbActive = 0;
+async function showHome() {
+  leaveEditor();
+  state.view = "home";
+  document.title = "Projects · gymia-render studio";
+  $("home").hidden = false; $("editor").hidden = true; $("crumb").hidden = true; $("renderBtn").hidden = true;
+  try { state.projects = (await api("/api/projects")).projects; } catch { state.projects = []; }
+  const g = $("grid");
+  g.innerHTML = `<button class="card new" id="newCard"><div class="thumb"><span><svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>New project</span></div><div class="title">&nbsp;</div></button>` +
+    state.projects.map((p) => `
+      <a class="card" href="${projectPath(p.id)}" data-nav data-id="${esc(p.id)}">
+        <div class="thumb"><div class="shimmer"></div></div>
+        <div class="title">${esc(pretty(p.name))}</div>
+        <div class="sub" data-sub>${esc(ago(p.modified))}</div>
+      </a>`).join("");
+  $("newCard").onclick = () => openNewDialog();
+  thumbQueue = [...g.querySelectorAll("a.card")];
+  for (let i = 0; i < 2; i++) nextThumb();
+}
+async function nextThumb() {
+  if (state.view !== "home" || thumbActive >= 2) return;
+  const card = thumbQueue.shift();
+  if (!card) return;
+  thumbActive++;
+  const box = card.querySelector(".thumb");
+  try {
+    const r = await fetch(`/api/thumb?p=${encodeURIComponent(card.dataset.id)}`);
+    if (!r.ok) throw new Error();
+    const m = JSON.parse(r.headers.get("X-Meta") || "{}");
+    const url = URL.createObjectURL(await r.blob());
+    box.innerHTML = `<img alt="" src="${url}">`;
+    if (m.frames && m.fps) {
+      const sub = card.querySelector("[data-sub]");
+      sub.textContent = [`${(m.frames / m.fps).toFixed(1)} s`, sub.textContent].filter(Boolean).join(" · ");
+    }
+  } catch {
+    box.innerHTML = '<div class="fail">No preview yet</div>';
+  }
+  thumbActive--;
+  nextThumb();
+}
+
+function openNewDialog() {
+  $("newName").value = "";
+  $("newErr").hidden = true;
+  $("newDlg").showModal();
+}
+$("newForm").addEventListener("submit", async (e) => {
+  if (!e.submitter || e.submitter.value !== "create") return;
+  e.preventDefault();
+  const name = $("newName").value.trim();
+  if (!name) { $("newName").focus(); return; }
+  try {
+    const j = await postJson("/api/projects", { name });
+    $("newDlg").close();
+    navigate(projectPath(j.id));
+  } catch (err) {
+    $("newErr").hidden = false;
+    $("newErr").textContent = err.message;
+  }
+});
+
+/* ================= editor ================= */
+async function showEditor(id) {
+  state.view = "editor";
+  $("home").hidden = true; $("editor").hidden = false; $("crumb").hidden = false; $("renderBtn").hidden = false;
+  $("projName").textContent = pretty(id.replace(/^.*\//, "").replace(/\.[^.]+$/, ""));
+  document.title = `${$("projName").textContent} · gymia-render studio`;
+  if (state.project !== id) {
+    pause();
+    state.meta = null; state.version = 0; state.blobs.clear(); state.range = null; state.assetCtx = null; state.frame = 0;
+    $("frameWrap").hidden = true; $("empty").hidden = false; $("empty").textContent = "Loading…";
+    showError(null);
+    const switching = state.project !== null;
+    state.project = id;
+    try {
+      const m = await api(`/api/open?p=${encodeURIComponent(id)}`, { method: "POST" });
+      if (switching) await resetAi();
+      if (m.frames) applyMeta(m); else showError(m.error);
+    } catch (err) {
+      $("empty").textContent = err.message;
+    }
+  }
+  const linked = /(?:^#|&)f=(\d+)/.exec(location.hash);
+  if (linked && state.meta) seek(parseInt(linked[1], 10));
+  renderChips();
+  loadAssets();
+  loadSettings();
+  pollAi();
+  clearTimeout(state.pollTimer);
+  poll();
+}
+function leaveEditor() {
+  pause();
+  clearTimeout(state.pollTimer);
+}
 
 /* ---------- frames ---------- */
 function fetchFrame(f) {
   const k = key(f);
   if (state.blobs.has(k)) return Promise.resolve(state.blobs.get(k));
   if (state.inflight.has(k)) return state.inflight.get(k);
-  const t = performance.now();
   const p = fetch(`/api/frame?f=${f}&h=${previewH()}&v=${state.version}`)
-    .then((r) => {
-      if (!r.ok) throw new Error(`frame ${f}: HTTP ${r.status}`);
-      const ms = parseFloat(r.headers.get("X-Render-Ms") || "0");
-      state.renderMs.push(ms || performance.now() - t);
-      if (state.renderMs.length > 30) state.renderMs.shift();
-      return r.blob();
-    })
+    .then((r) => { if (!r.ok) throw new Error(`frame ${f}: HTTP ${r.status}`); return r.blob(); })
     .then((b) => { state.blobs.set(k, b); return b; })
     .finally(() => state.inflight.delete(k));
   state.inflight.set(k, p);
   return p;
 }
-
 function prefetch(from) {
   for (let i = 1; i <= PREFETCH && state.inflight.size < MAX_INFLIGHT; i++) {
     let f = from + i;
@@ -372,55 +613,42 @@ function prefetch(from) {
     if (!state.blobs.has(key(f))) fetchFrame(f).catch(() => {});
   }
 }
-
 async function draw(f) {
   const seq = ++state.drawSeq;
   try {
-    const blob = await fetchFrame(f);
-    const bmp = await createImageBitmap(blob);
+    const bmp = await createImageBitmap(await fetchFrame(f));
     if (seq !== state.drawSeq) { bmp.close(); return; }
     ctx2d.drawImage(bmp, 0, 0, canvas.width, canvas.height);
     bmp.close();
-    state.lastDrawn = f;
-  } catch (e) {
-    console.warn(e);
-  }
+  } catch (e) { console.warn(e); }
 }
 
 /* ---------- layout ---------- */
 function fitStage() {
   if (!state.meta) return;
   const stage = $("stage");
-  const pad = 48;
-  const aw = stage.clientWidth - pad, ah = stage.clientHeight - pad;
+  const aw = stage.clientWidth - 48, ah = stage.clientHeight - 48;
   const ar = state.meta.width / state.meta.height;
   let w = aw, h = aw / ar;
   if (h > ah) { h = ah; w = ah * ar; }
-  const wrap = $("frameWrap");
-  wrap.style.width = `${Math.floor(w)}px`;
-  wrap.style.height = `${Math.floor(h)}px`;
+  $("frameWrap").style.width = `${Math.floor(w)}px`;
+  $("frameWrap").style.height = `${Math.floor(h)}px`;
   layoutSafe();
 }
-
 function sizeCanvas() {
   if (!state.meta) return;
   canvas.width = Math.round(state.meta.width * state.quality);
   canvas.height = previewH();
 }
-
 function layoutSafe() {
   if (!state.meta) return;
   const vertical = Math.abs(state.meta.width / state.meta.height - 9 / 16) < 0.02;
   $("safeBtn").hidden = !vertical;
   $("safe").classList.toggle("on", state.safe && vertical);
-  // Rough area clear of TikTok / Reels / Shorts buttons and captions, as fractions of 1080x1920.
   const z = $("safeZone").style;
-  z.left = `${(60 / 1080) * 100}%`;
-  z.right = `${(140 / 1080) * 100}%`;
-  z.top = `${(130 / 1920) * 100}%`;
-  z.bottom = `${(370 / 1920) * 100}%`;
+  z.left = `${(60 / 1080) * 100}%`; z.right = `${(140 / 1080) * 100}%`;
+  z.top = `${(130 / 1920) * 100}%`; z.bottom = `${(370 / 1920) * 100}%`;
 }
-
 function buildTicks() {
   const el = $("ticks");
   el.innerHTML = "";
@@ -430,90 +658,58 @@ function buildTicks() {
   for (let s = 0; s <= dur + 1e-6; s += step) {
     const x = (s * fps()) / Math.max(1, lastFrame()) * 100;
     if (x > 100.01) break;
-    const i = document.createElement("i"); i.style.left = `${x}%`; el.appendChild(i);
-    const b = document.createElement("b"); b.style.left = `${x}%`; b.textContent = `${s}s`; el.appendChild(b);
+    el.insertAdjacentHTML("beforeend", `<i style="left:${x}%"></i><b style="left:${x}%">${s}s</b>`);
   }
 }
 
 /* ---------- UI updates ---------- */
+const pct = (f) => lastFrame() ? (f / lastFrame()) * 100 : 0;
 function updateTransport() {
   const f = state.frame;
-  const pct = lastFrame() ? (f / lastFrame()) * 100 : 0;
-  $("fill").style.width = `${pct}%`;
-  $("head").style.left = `${pct}%`;
+  $("fill").style.width = `${pct(f)}%`;
+  $("head").style.left = `${pct(f)}%`;
   $("time").innerHTML = `${fmt(f / fps())} <span class="dim">/ ${fmt(total() / fps())}</span>`;
-  $("frameNo").innerHTML = `<span class="dim">frame</span> ${f} <span class="dim">/ ${lastFrame()}</span>`;
-  $("stillBtn").href = `/api/still?f=${f}`;
-  const avg = state.renderMs.length ? state.renderMs.reduce((a, b) => a + b, 0) / state.renderMs.length : 0;
-  $("perf").textContent = state.playing && state.shownFps ? `${state.shownFps.toFixed(0)} fps · ${avg.toFixed(0)} ms/frame` : avg ? `${avg.toFixed(0)} ms/frame` : "";
+  const r = state.range;
+  $("rangeBox").hidden = !r;
+  if (r) { $("rangeBox").style.left = `${pct(r[0])}%`; $("rangeBox").style.width = `${Math.max(0.6, pct(r[1]) - pct(r[0]))}%`; }
 }
-
 function setPlayIcon() {
   $("playIcon").innerHTML = state.playing ? '<path d="M6 4.5h4v15H6zm8 0h4v15h-4z"/>' : '<path d="M7 4.5v15L19.5 12z"/>';
   $("play").setAttribute("aria-label", state.playing ? "Pause" : "Play");
 }
-
 function setStatus(kind, text) {
-  $("status").className = `status ${kind}`;
-  $("statusText").textContent = text;
+  $("statusDot").className = `dot ${kind}`;
+  $("statusDot").title = text;
 }
-
 function applyMeta(m) {
   if (!m.frames) return;
-  const first = !state.meta;
-  if (state.project !== null && m.project !== state.project) { state.frame = 0; state.audioVersion = 0; }
-  setProject(m.project);
   const dimsChanged = !state.meta || state.meta.width !== m.width || state.meta.height !== m.height;
+  const reloaded = !!state.meta;
   state.meta = m;
   state.version = m.version;
   state.blobs.clear();
   state.frame = Math.min(state.frame, lastFrame());
-  $("scene").textContent = m.scene;
-  document.title = `${m.scene} · gymia-render studio`;
-  $("chips").innerHTML = [
-    `${m.width}×${m.height}`, `${+m.fps.toFixed(3)} fps`, `${(m.frames / m.fps).toFixed(2)} s`, `${m.frames} frames`,
-  ].map((c) => `<span class="chip tabular">${c}</span>`).join("");
-  $("info").innerHTML = `
-    <dt>File</dt><dd>${escapeHtml(m.path)}</dd>
-    <dt>Type</dt><dd>${m.kind === "script" ? "Script (re-runs on save)" : "Spec JSON"}</dd>
-    <dt>Audio</dt><dd>${m.audioTracks ? `${m.audioTracks} track${m.audioTracks > 1 ? "s" : ""}, mixed for the preview` : "None"}</dd>
-    <dt>Loaded</dt><dd>${new Date().toLocaleTimeString()} in ${Math.round(m.loadMs)} ms</dd>`;
+  if (state.range) state.range = [Math.min(state.range[0], lastFrame()), Math.min(state.range[1], lastFrame())];
   $("frameWrap").hidden = false;
   $("empty").hidden = true;
-  $("renderBtn").disabled = !!(state.job && state.job.running);
   if (dimsChanged) { sizeCanvas(); fitStage(); }
   buildTicks();
   updateTransport();
   updateRenderUi();
   draw(state.frame);
   loadAudio(m);
-  if (!first) flashStatus();
-}
-
-let flashTimer = 0;
-function flashStatus() {
-  setStatus("busy", "Reloaded");
-  clearTimeout(flashTimer);
-  flashTimer = setTimeout(showLive, 900);
+  if (reloaded) { setStatus("busy", "Updated"); setTimeout(showLive, 900); loadAssets(); } else showLive();
 }
 function showLive() { if (state.meta && !state.meta.error) setStatus("live", "Live"); }
-
 function showError(msg) {
   $("errorBox").classList.toggle("on", !!msg);
   $("errorText").textContent = msg || "";
   if (msg) setStatus("error", "Error");
-  else if (state.meta) showLive();
-  if (msg && !state.meta) $("empty").textContent = "The scene did not load.";
-}
-
-function escapeHtml(s) {
-  return String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  if (msg && !state.meta) $("empty").textContent = "This project doesn't load yet.";
 }
 
 /* ---------- audio ---------- */
-/** Audio drives the playback clock when the scene has sound and it is ready. */
 const audioClock = () => state.audioOk && audio.readyState >= 2;
-
 async function loadAudio(m) {
   if (!m.audioTracks) {
     state.audioOk = false; state.peaks = null; state.audioVersion = m.version;
@@ -525,11 +721,8 @@ async function loadAudio(m) {
   state.audioVersion = m.version;
   $("mute").hidden = false;
   try {
-    // Builds the mix on the server; the audio file is ready once this returns.
-    const r = await fetch("/api/peaks");
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    if (j.version !== state.version) return; // a newer reload is on its way
+    const j = await api("/api/peaks");
+    if (j.version !== state.version) return;
     state.peaks = j.peaks;
     const wasPlaying = state.playing;
     if (wasPlaying) audio.pause();
@@ -537,22 +730,18 @@ async function loadAudio(m) {
     state.audioOk = true;
     drawWave();
     if (wasPlaying) { state.clock = { t0: performance.now(), f0: state.frame }; syncAudio(true); }
-  } catch (e) {
-    state.audioOk = false;
-    console.warn("preview audio:", e);
-  }
+  } catch { state.audioOk = false; }
 }
-
 function syncAudio(play) {
   if (!state.audioOk) return;
   audio.muted = state.muted;
   audio.currentTime = state.frame / fps();
   if (play) audio.play().catch(() => { state.audioOk = false; });
 }
-
 function drawWave() {
   const c = $("wave");
   c.hidden = !state.peaks;
+  scrub.classList.toggle("has-wave", !!state.peaks);
   if (!state.peaks) return;
   const dpr = devicePixelRatio || 1;
   c.width = Math.round(c.clientWidth * dpr);
@@ -571,60 +760,48 @@ function drawWave() {
     g.fillRect((i * c.width) / cols, mid - h / 2, Math.max(1, c.width / cols - dpr), h);
   }
 }
-
 function toggleMute() {
   state.muted = !state.muted;
   audio.muted = state.muted;
   $("mute").classList.toggle("toggled", state.muted);
   $("mute").setAttribute("aria-pressed", String(state.muted));
-  $("mute").setAttribute("aria-label", state.muted ? "Unmute" : "Mute");
   $("muteIcon").innerHTML = state.muted ? SPEAKER_OFF : SPEAKER;
 }
 
 /* ---------- playback ---------- */
 function seek(f) {
   state.frame = Math.max(0, Math.min(lastFrame(), Math.round(f)));
-  if (!state.playing) history.replaceState(null, "", `${projectUrl(state.project)}#f=${state.frame}`);
-  if (state.playing) {
-    state.clock = { t0: performance.now(), f0: state.frame };
-    syncAudio(true);
-  }
+  if (!state.playing && state.view === "editor") history.replaceState(null, "", `${location.pathname}#f=${state.frame}`);
+  if (state.playing) { state.clock = { t0: performance.now(), f0: state.frame }; syncAudio(true); }
   updateTransport();
   draw(state.frame);
 }
-
 function play() {
   if (!state.meta) return;
   if (state.frame >= lastFrame()) state.frame = 0;
   state.playing = true;
   state.clock = { t0: performance.now(), f0: state.frame };
-  state.fpsWindow = [];
   setPlayIcon();
   syncAudio(true);
   requestAnimationFrame(tick);
 }
-
 function pause() {
+  if (!state.playing) return;
   state.playing = false;
   audio.pause();
   setPlayIcon();
   updateTransport();
-  history.replaceState(null, "", `${projectUrl(state.project)}#f=${state.frame}`);
+  if (state.view === "editor") history.replaceState(null, "", `${location.pathname}#f=${state.frame}`);
 }
-
 function tick(now) {
   if (!state.playing) return;
   const withAudio = audioClock();
-  let due = withAudio
-    ? Math.floor(audio.currentTime * fps() + 1e-6)
-    : state.clock.f0 + Math.floor(((now - state.clock.t0) / 1000) * fps());
+  let due = withAudio ? Math.floor(audio.currentTime * fps() + 1e-6) : state.clock.f0 + Math.floor(((now - state.clock.t0) / 1000) * fps());
   if (due > lastFrame() || (withAudio && audio.ended)) {
     if (state.loop) { state.clock = { t0: now, f0: 0 }; due = 0; state.frame = 0; syncAudio(true); }
     else { state.frame = lastFrame(); draw(state.frame); pause(); return; }
   }
   if (withAudio && due !== state.frame && !state.blobs.has(key(due))) {
-    // The sound keeps going: show the newest frame that is ready, fetch ahead of
-    // the playhead, and never queue more than MAX_INFLIGHT requests.
     for (let f = due - 1; f > state.frame && f >= due - 2 * PREFETCH; f--) {
       if (state.blobs.has(key(f))) { state.frame = f; draw(f); updateTransport(); break; }
     }
@@ -634,40 +811,54 @@ function tick(now) {
     return;
   }
   if (due !== state.frame) {
-    if (state.blobs.has(key(due))) {
-      state.frame = due;
-      draw(due);
-      state.fpsWindow.push(now);
-      while (state.fpsWindow.length && now - state.fpsWindow[0] > 1000) state.fpsWindow.shift();
-      state.shownFps = state.fpsWindow.length;
-      updateTransport();
-    } else {
-      // Not rendered yet: hold the clock on the current frame (buffering) instead of skipping.
-      state.clock = { t0: now, f0: state.frame };
-      fetchFrame(state.frame + 1 > lastFrame() ? 0 : state.frame + 1).catch(() => {});
-    }
+    if (state.blobs.has(key(due))) { state.frame = due; draw(due); updateTransport(); }
+    else { state.clock = { t0: now, f0: state.frame }; fetchFrame(state.frame + 1 > lastFrame() ? 0 : state.frame + 1).catch(() => {}); }
   }
   prefetch(state.frame);
   requestAnimationFrame(tick);
 }
 
-/* ---------- scrubbing ---------- */
+/* ---------- scrubbing + part selection ---------- */
 const scrub = $("scrub");
 function frameAt(clientX) {
   const r = scrub.getBoundingClientRect();
   return Math.round(Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * lastFrame());
 }
-let dragging = false;
-scrub.addEventListener("pointerdown", (e) => { dragging = true; scrub.setPointerCapture(e.pointerId); seek(frameAt(e.clientX)); });
+let drag = null;
+scrub.addEventListener("pointerdown", (e) => {
+  if (!state.meta) return;
+  scrub.setPointerCapture(e.pointerId);
+  const f = frameAt(e.clientX);
+  if (state.selecting || e.shiftKey) { pause(); drag = { select: true, from: f }; state.range = [f, f]; updateTransport(); }
+  else { drag = { select: false }; seek(f); }
+});
 scrub.addEventListener("pointermove", (e) => {
+  if (!state.meta) return;
   const f = frameAt(e.clientX);
   const r = scrub.getBoundingClientRect();
-  const tip = $("tip");
-  tip.style.left = `${Math.max(30, Math.min(r.width - 30, e.clientX - r.left))}px`;
-  tip.textContent = `${fmt(f / fps())} · ${f}`;
-  if (dragging) seek(f);
+  $("tip").style.left = `${Math.max(30, Math.min(r.width - 30, e.clientX - r.left))}px`;
+  $("tip").textContent = fmt(f / fps());
+  if (!drag) return;
+  if (drag.select) { state.range = [Math.min(drag.from, f), Math.max(drag.from, f)]; updateTransport(); }
+  seek(f);
 });
-scrub.addEventListener("pointerup", () => { dragging = false; });
+scrub.addEventListener("pointerup", () => {
+  if (drag && drag.select) {
+    if (state.range && state.range[1] - state.range[0] < 2) state.range = null;
+    setSelecting(false);
+    renderChips();
+    if (state.range) $("aiPrompt").focus();
+  }
+  drag = null;
+  updateTransport();
+});
+function setSelecting(on) {
+  state.selecting = on;
+  $("partBtn").classList.toggle("toggled", on);
+  $("partBtn").setAttribute("aria-pressed", String(on));
+  scrub.classList.toggle("selecting", on);
+  $("partBtn").querySelector("span").textContent = on ? "Drag on the timeline" : "Select part";
+}
 
 /* ---------- controls ---------- */
 $("play").onclick = () => (state.playing ? pause() : play());
@@ -678,12 +869,8 @@ $("toEnd").onclick = () => { pause(); seek(lastFrame()); };
 $("loop").onclick = () => toggleLoop();
 $("safeBtn").onclick = () => toggleSafe();
 $("mute").onclick = () => toggleMute();
-$("quality").onchange = (e) => {
-  state.quality = parseFloat(e.target.value);
-  state.blobs.clear();
-  sizeCanvas();
-  draw(state.frame);
-};
+$("partBtn").onclick = () => setSelecting(!state.selecting);
+$("quality").onchange = (e) => { state.quality = parseFloat(e.target.value); state.blobs.clear(); sizeCanvas(); draw(state.frame); };
 function toggleLoop() {
   state.loop = !state.loop;
   $("loop").classList.toggle("toggled", state.loop);
@@ -695,9 +882,9 @@ function toggleSafe() {
   $("safeBtn").setAttribute("aria-pressed", String(state.safe));
   layoutSafe();
 }
-
 document.addEventListener("keydown", (e) => {
-  if (e.target.closest("input, select, textarea, video, form")) return;
+  if (state.view !== "editor" || document.querySelector("dialog[open]")) return;
+  if (e.target.closest("input, select, textarea, video, audio")) return;
   const sec = Math.round(fps());
   switch (e.key) {
     case " ": e.preventDefault(); state.playing ? pause() : play(); break;
@@ -708,283 +895,323 @@ document.addEventListener("keydown", (e) => {
     case "l": case "L": toggleLoop(); break;
     case "s": case "S": if (!$("safeBtn").hidden) toggleSafe(); break;
     case "m": case "M": if (!$("mute").hidden) toggleMute(); break;
+    case "p": case "P": setSelecting(!state.selecting); break;
+    case "Escape": if (state.selecting) setSelecting(false); break;
   }
 });
 window.addEventListener("resize", () => { fitStage(); drawWave(); });
 
-/* ---------- render ---------- */
-$("renderBtn").onclick = async () => {
-  $("renderBtn").disabled = true;
+/* ---------- live reload ---------- */
+async function poll() {
+  if (state.view !== "editor") return;
   try {
-    const r = await fetch("/api/render", { method: "POST" });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    state.job = j;
-    updateRenderUi();
-    pollRender();
-  } catch (e) {
-    $("renderNote").className = "note err";
-    $("renderNote").textContent = e.message;
-    $("renderBtn").disabled = false;
-  }
-};
-
-let shownSeq = 0;
-async function pollRender() {
-  try {
-    const r = await fetch("/api/render");
-    state.job = await r.json();
-    updateRenderUi();
-  } catch { /* studio stopped */ }
-  if (state.job && state.job.running) setTimeout(pollRender, 300);
+    const m = await api("/api/meta");
+    if (m.project && m.project !== state.project) {
+      // Another window opened a different project: reopen ours.
+      state.project = null;
+      return showEditor(routeFromUrl().id);
+    }
+    if (m.version && m.version !== state.version && m.frames) applyMeta(m);
+    else if (state.meta) state.meta.error = m.error;
+    showError(m.error);
+    if (!m.error && state.meta) showLive();
+  } catch { setStatus("error", "Studio stopped"); }
+  state.pollTimer = setTimeout(poll, 400);
 }
 
+/* ================= render ================= */
+let shownSeq = -1;
+$("renderBtn").onclick = async () => {
+  if (state.job && state.job.running) { $("renderDlg").showModal(); return; }
+  $("renderBtn").disabled = true;
+  try {
+    state.job = await api("/api/render", { method: "POST" });
+    updateRenderUi();
+    $("renderDlg").showModal();
+    pollRender();
+  } catch (e) {
+    $("renderTitle").textContent = "The render didn't start";
+    $("renderNote").textContent = e.message;
+    $("renderDlg").showModal();
+  } finally { $("renderBtn").disabled = false; }
+};
+$("renderClose").onclick = () => $("renderDlg").close();
+$("renderDlg").addEventListener("close", () => { $("renderVideo").pause(); });
+async function pollRender() {
+  try { state.job = await api("/api/render"); updateRenderUi(); } catch { /* stopped */ }
+  if (state.job && state.job.running) setTimeout(pollRender, 300);
+}
 function updateRenderUi() {
   const j = state.job;
-  const note = $("renderNote");
   const btn = $("renderBtn");
-  if (!j || (!j.running && !j.out && !j.error)) {
-    btn.disabled = !state.meta;
-    btn.textContent = "Render MP4";
-    return;
-  }
-  $("progress").classList.toggle("on", j.running);
+  if (!j || (!j.running && !j.out && !j.error)) { btn.textContent = "Render video"; return; }
+  $("renderProgress").hidden = !j.running;
   if (j.running) {
-    const pct = j.total ? (j.done / j.total) * 100 : 0;
-    $("progressBar").style.width = `${pct}%`;
-    btn.disabled = true;
-    btn.textContent = `Rendering… ${Math.round(pct)}%`;
-    note.className = "note tabular";
-    note.textContent = `${j.done} / ${j.total} frames · ${j.secs.toFixed(1)} s`;
+    const p = j.total ? (j.done / j.total) * 100 : 0;
+    $("renderBar").style.width = `${p}%`;
+    btn.textContent = `Rendering ${Math.round(p)}%`;
+    $("renderTitle").textContent = "Rendering…";
+    $("renderNote").textContent = `${j.done} of ${j.total} frames`;
+    $("renderVideo").hidden = true; $("download").hidden = true;
     return;
   }
-  btn.disabled = !state.meta;
-  btn.textContent = "Render again";
+  btn.textContent = "Render video";
   if (j.error) {
-    note.className = "note err";
-    note.textContent = j.error;
-    $("result").classList.remove("on");
+    $("renderTitle").textContent = "The render failed";
+    $("renderNote").textContent = j.error;
+    $("renderVideo").hidden = true; $("download").hidden = true;
     return;
   }
   const stale = state.meta && j.version !== state.meta.version;
-  note.className = stale ? "note warn" : "note";
-  note.textContent = stale
-    ? `Rendered in ${j.secs.toFixed(1)} s. The scene has changed since, so render again for the latest version.`
-    : `Rendered ${j.total} frames in ${j.secs.toFixed(1)} s.`;
-  $("result").classList.add("on");
-  $("outPath").textContent = j.out || "";
-  if (shownSeq !== j.seq) {
-    shownSeq = j.seq;
-    $("video").src = `/api/output?t=${Date.now()}`;
-  }
+  $("renderTitle").textContent = "Your video";
+  $("renderNote").textContent = stale ? "The project changed after this render. Render again for the latest version." : `Ready in ${j.secs.toFixed(1)} s.`;
+  $("download").hidden = false;
+  $("download").setAttribute("download", `${$("projName").textContent}.mp4`);
+  $("renderVideo").hidden = false;
+  if (shownSeq !== j.seq) { shownSeq = j.seq; $("renderVideo").src = `/api/output?t=${Date.now()}`; }
 }
 
-/* ---------- projects ---------- */
-const projectUrl = (id) => (id ? `/?p=${encodeURIComponent(id)}` : "/");
-
-function setProject(id) {
-  if (state.project === id) return;
-  const previous = state.project;
-  state.project = id;
-  const url = new URL(location.href);
-  if (url.searchParams.get("p") !== id) history.replaceState(null, "", `${projectUrl(id)}${location.hash}`);
-  renderProjects();
-  if (previous !== null) aiSwitched();
+/* ================= assets ================= */
+async function loadAssets() {
+  try { state.assets = (await api("/api/assets")).assets; } catch { state.assets = []; }
+  const list = $("assetList");
+  if (!state.assets.length) { list.innerHTML = '<div class="empty-note">No assets yet. Add 3D models, images, videos or sounds.</div>'; return; }
+  const groups = ["model", "image", "video", "audio"].map((k) => [k, state.assets.filter((a) => a.kind === k)]).filter(([, a]) => a.length);
+  list.innerHTML = groups.map(([k, items]) => `
+    <div class="asset-group"><h3>${KIND_NAMES[k]}</h3>
+      ${items.map((a) => `
+        <button class="asset" data-path="${esc(a.path)}" title="${esc(a.name)}">
+          <span class="ic">${assetIcon(a)}</span>
+          <span class="nm"><b>${esc(a.name)}</b><small class="${a.used ? "used" : ""}">${a.used ? "In the video" : "Not used"}</small></span>
+        </button>`).join("")}
+    </div>`).join("");
 }
-
-async function loadProjects() {
-  try {
-    const r = await fetch("/api/projects");
-    state.projects = (await r.json()).projects;
-    renderProjects();
-  } catch { /* studio stopped */ }
+function assetIcon(a) {
+  const q = encodeURIComponent(a.path);
+  if (a.kind === "image" && !/\.hdr$/i.test(a.path)) return `<img loading="lazy" alt="" src="/api/asset?path=${q}">`;
+  if (a.kind === "model") return `<img loading="lazy" alt="" src="/api/asset/view?path=${q}&s=96">`;
+  return `<svg viewBox="0 0 24 24">${ICONS[a.kind]}</svg>`;
 }
-
-function renderProjects() {
-  $("projectList").innerHTML = state.projects.map((p) => {
-    const dir = p.id.includes("/") ? p.id.slice(0, p.id.lastIndexOf("/")) : "";
-    return `<a class="project${p.id === state.project ? " open" : ""}" href="${projectUrl(p.id)}" data-id="${escapeHtml(p.id)}" title="${escapeHtml(p.path)}"${p.id === state.project ? ' aria-current="page"' : ""}>${escapeHtml(p.name)}${dir ? `<small>${escapeHtml(dir)}</small>` : ""}</a>`;
-  }).join("");
-}
-
-async function openProject(id, push) {
-  if (id === state.project) return;
-  if (state.playing) pause();
-  setStatus("busy", "Opening…");
-  try {
-    const r = await fetch(`/api/open?p=${encodeURIComponent(id)}`, { method: "POST" });
-    const m = await r.json();
-    if (!r.ok) throw new Error(m.error || `HTTP ${r.status}`);
-    if (push) history.pushState(null, "", projectUrl(id));
-    state.frame = 0;
-    state.version = -1;
-    if (m.frames) applyMeta(m); else { setProject(m.project); state.meta = null; $("frameWrap").hidden = true; $("empty").hidden = false; }
-    showError(m.error);
-  } catch (e) {
-    setStatus("error", "Error");
-    showError(e.message);
-  }
-}
-
-$("projectList").addEventListener("click", (e) => {
-  const a = e.target.closest("a.project");
-  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
-  e.preventDefault();
-  openProject(a.dataset.id, true);
+$("assetList").addEventListener("click", (e) => {
+  const b = e.target.closest(".asset");
+  if (b) openAsset(state.assets.find((a) => a.path === b.dataset.path));
 });
-window.addEventListener("popstate", () => {
-  const id = new URL(location.href).searchParams.get("p");
-  if (id && id !== state.project) openProject(id, false);
-});
-$("newBtn").onclick = () => {
-  $("newForm").classList.add("on");
-  $("newBtn").hidden = true;
-  $("newName").focus();
-};
-$("newName").addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { $("newForm").classList.remove("on"); $("newBtn").hidden = false; $("newErr").hidden = true; }
-});
-$("newForm").onsubmit = async (e) => {
-  e.preventDefault();
-  const name = $("newName").value.trim();
-  if (!name) return;
+$("addAsset").onclick = () => $("assetFile").click();
+$("assetFile").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
   try {
-    const r = await fetch("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
-    $("newName").value = "";
-    $("newForm").classList.remove("on");
-    $("newBtn").hidden = false;
-    $("newErr").hidden = true;
-    await loadProjects();
-    history.pushState(null, "", projectUrl(j.id));
-    state.frame = 0;
-    const m = await (await fetch("/api/meta")).json();
-    state.version = -1;
-    applyMeta(m);
-    showError(m.error);
-    $("aiPrompt").focus();
-  } catch (err) {
-    $("newErr").hidden = false;
-    $("newErr").textContent = err.message;
-  }
+    await api(`/api/asset?path=${encodeURIComponent(f.name)}`, { method: "POST", body: f });
+    await loadAssets();
+  } catch (err) { alert(err.message); }
 };
 
-/* ---------- AI ---------- */
+let currentAsset = null;
+let modelView = { yaw: -30, pitch: 12, busy: false, pending: false };
+function openAsset(a) {
+  if (!a) return;
+  currentAsset = a;
+  $("assetTitle").textContent = a.name;
+  $("assetMeta").innerHTML = `${KIND_ONE[a.kind]} · ${fmtSize(a.size)} · ${a.used ? '<span class="used">In the video</span>' : "Not used in the video"}`;
+  $("assetAi").hidden = !(state.settings && state.settings.ai);
+  $("replaceFile").accept = "." + a.name.split(".").pop();
+  showAssetPreview(a, Date.now());
+  $("assetDlg").showModal();
+}
+function showAssetPreview(a, bust) {
+  const q = encodeURIComponent(a.path);
+  const box = $("assetPreview");
+  if (a.kind === "image") box.innerHTML = /\.hdr$/i.test(a.path) ? '<div class="audio-art">HDR lighting map</div>' : `<img alt="${esc(a.name)}" src="/api/asset?path=${q}&t=${bust}">`;
+  else if (a.kind === "video") box.innerHTML = `<video controls playsinline src="/api/asset?path=${q}&t=${bust}"></video>`;
+  else if (a.kind === "audio") box.innerHTML = `<div class="audio-art"><svg viewBox="0 0 24 24">${ICONS.audio}</svg><audio controls src="/api/asset?path=${q}&t=${bust}"></audio></div>`;
+  else {
+    modelView = { yaw: -30, pitch: 12, busy: false, pending: false };
+    box.innerHTML = `<img class="model" id="modelImg" alt="${esc(a.name)}" draggable="false" width="560" height="560"><span class="drag-hint">Drag to turn</span>`;
+    renderModel();
+    const img = $("modelImg");
+    let start = null;
+    img.addEventListener("pointerdown", (e) => { img.setPointerCapture(e.pointerId); start = { x: e.clientX, y: e.clientY, yaw: modelView.yaw, pitch: modelView.pitch }; });
+    img.addEventListener("pointermove", (e) => {
+      if (!start) return;
+      modelView.yaw = start.yaw + (e.clientX - start.x) * 0.6;
+      modelView.pitch = Math.max(-80, Math.min(80, start.pitch + (e.clientY - start.y) * 0.4));
+      renderModel();
+    });
+    img.addEventListener("pointerup", () => { start = null; });
+  }
+}
+async function renderModel() {
+  if (!currentAsset || currentAsset.kind !== "model") return;
+  if (modelView.busy) { modelView.pending = true; return; }
+  modelView.busy = true;
+  try {
+    const r = await fetch(`/api/asset/view?path=${encodeURIComponent(currentAsset.path)}&yaw=${modelView.yaw.toFixed(1)}&pitch=${modelView.pitch.toFixed(1)}&s=560`);
+    if (r.ok) {
+      const url = URL.createObjectURL(await r.blob());
+      const img = $("modelImg");
+      if (img) { const old = img.src; img.src = url; if (old.startsWith("blob:")) URL.revokeObjectURL(old); }
+    }
+  } catch { /* closed */ }
+  modelView.busy = false;
+  if (modelView.pending) { modelView.pending = false; renderModel(); }
+}
+$("assetClose").onclick = () => $("assetDlg").close();
+$("assetDlg").addEventListener("close", () => { $("assetPreview").innerHTML = ""; });
+$("assetReplace").onclick = () => $("replaceFile").click();
+$("replaceFile").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f || !currentAsset) return;
+  try {
+    await api(`/api/asset?path=${encodeURIComponent(currentAsset.path)}`, { method: "POST", body: f });
+    showAssetPreview(currentAsset, Date.now());
+    $("assetMeta").insertAdjacentHTML("beforeend", " · Replaced");
+    loadAssets();
+  } catch (err) { alert(err.message); }
+};
+$("assetAi").onclick = () => {
+  state.assetCtx = currentAsset ? currentAsset.path : null;
+  $("assetDlg").close();
+  renderChips();
+  $("aiPrompt").focus();
+};
+
+/* ================= settings ================= */
+async function loadSettings() {
+  try { state.settings = await api("/api/settings"); } catch { return; }
+  const s = state.settings;
+  $("aiPanel").hidden = !s.ai;
+  const hasKey = s.hasKey || s.envKey;
+  const ready = hasKey && s.codemap;
+  $("aiSetup").hidden = ready;
+  $("aiSetupText").textContent = !hasKey
+    ? "Add your Anthropic API key to edit this video by describing the change."
+    : "Edit with AI needs the code map tool. Open settings to see how to install it.";
+  $("aiForm").hidden = !ready;
+  $("aiHint").hidden = !ready;
+}
+function openSettings() {
+  const s = state.settings || {};
+  $("keyInput").value = "";
+  $("keyInput").placeholder = s.hasKey ? `Saved key ${s.keyHint}` : "sk-ant-…";
+  $("keyRemove").hidden = !s.hasKey;
+  $("keyHelp").className = "help";
+  $("keyHelp").innerHTML = (s.envKey && !s.hasKey ? "Using the key from your environment. A key saved here takes its place. " : "") +
+    'Used by Edit with AI. Saved on this computer only. Create a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.';
+  $("codemapRow").innerHTML = s.codemap
+    ? '<span class="dot live"></span> Code map tool is ready'
+    : '<span class="dot error"></span><span>Code map tool is missing. Install it with <code>cargo install --git https://github.com/gymia-fit/codemap</code></span>';
+  $("settingsDlg").showModal();
+  $("keyInput").focus();
+}
+$("settingsBtn").onclick = async () => { await loadSettings(); openSettings(); };
+$("aiSetupBtn").onclick = () => openSettings();
+$("settingsForm").addEventListener("submit", async (e) => {
+  if (!e.submitter || e.submitter.value !== "save") return;
+  e.preventDefault();
+  const k = $("keyInput").value.trim();
+  if (!k) { $("settingsDlg").close(); return; }
+  try {
+    state.settings = await postJson("/api/settings", { anthropicApiKey: k });
+    $("keyInput").value = "";
+    $("settingsDlg").close();
+    loadSettings();
+  } catch (err) { $("keyHelp").className = "help err"; $("keyHelp").textContent = err.message; }
+});
+$("keyRemove").onclick = async () => {
+  try { state.settings = await postJson("/api/settings", { anthropicApiKey: "" }); } catch { /* ignore */ }
+  $("settingsDlg").close();
+  loadSettings();
+};
+
+/* ================= AI ================= */
+function renderChips() {
+  const chips = [];
+  if (state.range && state.meta) chips.push(`<span class="chip part">Part ${fmt(state.range[0] / fps())} – ${fmt((state.range[1] + 1) / fps())}<button data-clear="range" aria-label="Clear part">✕</button></span>`);
+  if (state.assetCtx) chips.push(`<span class="chip asset">${esc(state.assetCtx.replace(/^.*\//, ""))}<button data-clear="asset" aria-label="Clear asset">✕</button></span>`);
+  $("aiChips").innerHTML = chips.join("");
+  $("aiChips").hidden = !chips.length;
+  $("aiPrompt").placeholder = state.range ? "What should change in this part?" : state.assetCtx ? "What should change about this asset?" : "e.g. Make the title bounce in and turn it orange";
+}
+$("aiChips").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-clear]");
+  if (!b) return;
+  if (b.dataset.clear === "range") { state.range = null; updateTransport(); } else state.assetCtx = null;
+  renderChips();
+});
 function addAiEntry(en) {
-  const log = $("aiLog");
-  const div = document.createElement("div");
-  if (en.kind === "tool") { div.className = "step"; div.innerHTML = `<b>›</b> ${escapeHtml(en.text)}`; }
-  else if (en.kind === "result") { div.className = "step result"; div.textContent = en.text; }
-  else { div.className = `msg ${en.kind}`; div.textContent = en.text; }
   if (en.kind === "done" && !en.text) return;
-  log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
+  $("aiIntro").hidden = true;
+  const div = document.createElement("div");
+  if (en.kind === "tool") { div.className = "step"; div.innerHTML = `<b>›</b> ${esc(en.text)}`; }
+  else if (en.kind === "result") { div.className = "step result"; div.textContent = en.text; }
+  else { div.className = `msg ${en.kind === "done" ? "assistant" : en.kind}`; div.textContent = en.text; }
+  $("aiLog").appendChild(div);
+  $("aiLog").scrollTop = $("aiLog").scrollHeight;
 }
-
 function aiUi() {
   const running = state.ai.running;
   $("aiSend").disabled = running;
   $("aiStop").hidden = !running;
-  $("aiReset").hidden = running || !$("aiLog").childElementCount;
-  const note = $("aiNote");
-  note.className = "note";
-  note.innerHTML = running ? '<span class="working"></span>Working on the scene…' : "Enter to send, Shift+Enter for a new line.";
+  $("aiReset").hidden = running || state.ai.since === 0;
+  const hint = $("aiHint");
+  hint.className = "hint";
+  hint.innerHTML = running ? '<span class="working"></span>Editing the video…' : "Enter to send · Shift+Enter for a new line";
 }
-
 async function pollAi() {
   clearTimeout(state.ai.timer);
   try {
-    const r = await fetch(`/api/ai?since=${state.ai.since}`);
-    if (!r.ok) return;
-    const j = await r.json();
-    if (j.total < state.ai.since) { $("aiLog").innerHTML = ""; state.ai.since = 0; return pollAi(); }
+    const j = await api(`/api/ai?since=${state.ai.since}`);
+    if (j.total < state.ai.since) { clearAiLog(); return pollAi(); }
     j.entries.forEach(addAiEntry);
     state.ai.since = j.total;
     state.ai.running = j.running;
     aiUi();
-  } catch { /* studio stopped */ }
+  } catch { /* AI off or studio stopped */ }
   if (state.ai.running) state.ai.timer = setTimeout(pollAi, 600);
 }
-
-/** The conversation belongs to one scene: start fresh when the project changes. */
-async function aiSwitched() {
-  if (!state.meta || !state.meta.ai) return;
+function clearAiLog() {
+  [...$("aiLog").children].forEach((c) => { if (c.id !== "aiIntro") c.remove(); });
+  $("aiIntro").hidden = false;
+  state.ai.since = 0;
+}
+async function resetAi() {
   if (state.ai.running) return;
   await fetch("/api/ai/reset", { method: "POST" }).catch(() => {});
-  $("aiLog").innerHTML = "";
-  state.ai.since = 0;
+  clearAiLog();
   aiUi();
 }
-
 $("aiForm").onsubmit = async (e) => {
   e.preventDefault();
   const prompt = $("aiPrompt").value.trim();
   if (!prompt || state.ai.running) return;
   $("aiSend").disabled = true;
   try {
-    const r = await fetch("/api/ai", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt, frame: state.frame }) });
-    const j = await r.json();
-    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    await postJson("/api/ai", { prompt, frame: state.frame, range: state.range, asset: state.assetCtx });
     $("aiPrompt").value = "";
     state.ai.running = true;
     aiUi();
     pollAi();
   } catch (err) {
     $("aiSend").disabled = false;
-    $("aiNote").className = "note err";
-    $("aiNote").textContent = err.message;
+    $("aiHint").className = "hint err";
+    $("aiHint").textContent = err.message;
   }
 };
 $("aiPrompt").addEventListener("keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("aiForm").requestSubmit(); }
 });
-$("aiStop").onclick = async () => { await fetch("/api/ai/stop", { method: "POST" }).catch(() => {}); $("aiNote").textContent = "Stopping after this step…"; };
-$("aiReset").onclick = async () => {
-  const r = await fetch("/api/ai/reset", { method: "POST" });
-  if (r.ok) { $("aiLog").innerHTML = ""; state.ai.since = 0; aiUi(); }
-};
+$("aiStop").onclick = async () => { await fetch("/api/ai/stop", { method: "POST" }).catch(() => {}); $("aiHint").textContent = "Stopping after this step…"; };
+$("aiReset").onclick = () => resetAi();
 
-/* ---------- live reload ---------- */
-async function poll() {
-  try {
-    const r = await fetch("/api/meta");
-    const m = await r.json();
-    if (m.project !== state.project && state.project !== null) { state.version = -1; loadProjects(); }
-    $("aiSection").hidden = !m.ai;
-    if (m.version && m.version !== state.version) applyMeta(m);
-    else if (state.meta) state.meta.error = m.error;
-    showError(m.error);
-    if (!m.error && state.meta && $("status").classList.contains("error")) showLive();
-  } catch {
-    setStatus("error", "Studio stopped");
-  }
-  setTimeout(poll, 400);
-}
-
+/* ================= start ================= */
 (async function init() {
-  try {
-    const r = await fetch("/api/render");
-    state.job = await r.json();
-    if (state.job.out) shownSeq = 0;
-  } catch { /* ignore */ }
   setPlayIcon();
   $("muteIcon").innerHTML = SPEAKER;
-  // Deep link: #f=120 opens at frame 120; ?p=<project> opens that project.
-  const linked = /(?:^#|&)f=(\d+)/.exec(location.hash);
-  if (linked) state.frame = parseInt(linked[1], 10);
-  await loadProjects();
-  const wanted = new URL(location.href).searchParams.get("p");
-  if (wanted) {
-    const m = await (await fetch("/api/meta")).json();
-    if (m.project !== wanted && state.projects.some((p) => p.id === wanted)) {
-      await fetch(`/api/open?p=${encodeURIComponent(wanted)}`, { method: "POST" }).catch(() => {});
-    }
-  }
-  await poll();
-  pollAi();
-  showLive();
-  updateRenderUi();
+  try { state.job = await api("/api/render"); shownSeq = state.job.seq; } catch { /* ignore */ }
+  loadSettings();
+  route();
 })();
 </script>
 </body>

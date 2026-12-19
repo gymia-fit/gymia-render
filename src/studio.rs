@@ -69,7 +69,8 @@ fn parse_opts(args: Vec<String>) -> Result<Opts> {
         }
     }
     if paths.is_empty() {
-        bail!("missing scene path: gymia-render studio <scene.json | scene.mjs | folder>");
+        // No path: the projects in the current folder.
+        paths.push(PathBuf::from("."));
     }
     let mut first = None;
     for p in paths {
@@ -84,9 +85,17 @@ fn parse_opts(args: Vec<String>) -> Result<Opts> {
     }
     opts.scene = match first {
         Some(f) => f,
-        None => find_scenes(&opts.roots).into_iter().next().with_context(|| {
-            format!("no scenes in {}: a scene is a .json spec or a script that reads GYMIA_RENDER_STUDIO", opts.roots[0].display())
-        })?,
+        None => match find_scenes(&opts.roots).into_iter().next() {
+            Some(f) => f,
+            None => {
+                // An empty folder: start it with one project.
+                let p = opts.roots[0].join("my-first-video.mjs");
+                std::fs::write(&p, TEMPLATE.replace("__TITLE__", "My first video"))
+                    .with_context(|| format!("no scenes in {}, and writing a starter failed", opts.roots[0].display()))?;
+                eprintln!("gymia-render studio: no scenes in {}, wrote {}", opts.roots[0].display(), p.display());
+                p
+            }
+        },
     };
     Ok(opts)
 }
@@ -208,12 +217,19 @@ struct Studio {
     job: Mutex<Job>,
     /// Held while building, so concurrent requests wait for one build.
     audio: Mutex<Option<PreviewAudio>>,
+    settings: RwLock<settings::Settings>,
+    /// Encoded preview frames of the current version, most recent last.
+    frames: Mutex<FrameCache>,
+    /// Serialises thumbnail builds so a grid of projects does not start them all at once.
+    thumbs: Mutex<()>,
     #[cfg(feature = "ai")]
     ai: Arc<ai::Agent>,
 }
 
 #[cfg(feature = "ai")]
 mod ai;
+mod assets;
+mod settings;
 
 pub fn run(args: Vec<String>) -> Result<()> {
     let opts = parse_opts(args)?;
@@ -228,6 +244,9 @@ pub fn run(args: Vec<String>) -> Result<()> {
         version: AtomicU64::new(0),
         job: Mutex::new(Job::default()),
         audio: Mutex::new(None),
+        settings: RwLock::new(settings::load()),
+        frames: Mutex::new(FrameCache::default()),
+        thumbs: Mutex::new(()),
         #[cfg(feature = "ai")]
         ai: Arc::new(ai::Agent::default()),
     });
@@ -236,6 +255,12 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let (server, port) = bind(studio.opts.port)?;
     let url = format!("http://127.0.0.1:{port}");
     eprintln!("gymia-render studio: {} -> {url}  (Ctrl+C to stop)", studio.opts.scene.display());
+    {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        writeln!(out, "GYMIA_STUDIO_URL={url}").ok();
+        out.flush().ok();
+    }
     if studio.opts.open {
         open_browser(&url);
     }
@@ -244,7 +269,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     std::thread::spawn(move || watcher.watch());
 
     let server = Arc::new(server);
-    let workers: Vec<_> = (0..6)
+    let workers: Vec<_> = (0..12)
         .map(|_| {
             let (server, studio) = (server.clone(), studio.clone());
             std::thread::spawn(move || {
@@ -270,6 +295,12 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
 }
 
 fn bind(port: u16) -> Result<(Server, u16)> {
+    if port == 0 {
+        // Any free port, chosen by the OS (the desktop app reads it from stdout).
+        let s = Server::http(("127.0.0.1", 0)).map_err(|e| anyhow!("bind: {e}"))?;
+        let p = s.server_addr().to_ip().map(|a| a.port()).context("no port")?;
+        return Ok((s, p));
+    }
     for p in port..port.saturating_add(20) {
         if let Ok(s) = Server::http(("127.0.0.1", p)) {
             return Ok((s, p));
@@ -365,6 +396,47 @@ struct NewProject {
 }
 
 const MAX_BODY: u64 = 1 << 20;
+/// Bytes of encoded preview frames kept in memory.
+const FRAME_CACHE_BYTES: usize = 192 << 20;
+
+/// Preview JPEGs keyed by (spec version, frame, height); cleared when the version changes.
+#[derive(Default)]
+struct FrameCache {
+    version: u64,
+    map: std::collections::HashMap<(usize, u32), Arc<Vec<u8>>>,
+    order: std::collections::VecDeque<(usize, u32)>,
+    bytes: usize,
+}
+
+impl FrameCache {
+    fn get(&mut self, version: u64, key: (usize, u32)) -> Option<Arc<Vec<u8>>> {
+        if self.version != version {
+            return None;
+        }
+        self.map.get(&key).cloned()
+    }
+
+    fn put(&mut self, version: u64, key: (usize, u32), data: Arc<Vec<u8>>) {
+        if self.version != version {
+            *self = FrameCache { version, ..Default::default() };
+        }
+        self.bytes += data.len();
+        if let Some(old) = self.map.insert(key, data) {
+            self.bytes -= old.len();
+        } else {
+            self.order.push_back(key);
+        }
+        while self.bytes > FRAME_CACHE_BYTES {
+            let Some(k) = self.order.pop_front() else { break };
+            if let Some(d) = self.map.remove(&k) {
+                self.bytes -= d.len();
+            }
+        }
+    }
+}
+
+/// Largest asset upload.
+const MAX_UPLOAD: u64 = 1 << 30;
 
 fn body_json<T: serde::de::DeserializeOwned>(req: &mut Request) -> Result<T> {
     let mut body = vec![];
@@ -378,7 +450,7 @@ impl Studio {
     }
 
     /// Spec JSON bytes: the file itself, or what the scene script prints.
-    fn build(&self, sc: &Scene) -> Result<Vec<u8>> {
+    fn build(sc: &Scene) -> Result<Vec<u8>> {
         if !sc.is_script() {
             return std::fs::read(&sc.path).with_context(|| format!("read {}", sc.path.display()));
         }
@@ -430,7 +502,7 @@ impl Studio {
         let sc = self.scene();
         let t = Instant::now();
         let loaded = (|| -> Result<(Spec, Vec<u8>)> {
-            let raw = self.build(&sc)?;
+            let raw = Self::build(&sc)?;
             let spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
             if spec.frames.is_empty() {
                 bail!("the spec has no frames");
@@ -516,10 +588,10 @@ impl Studio {
                 let rel = self.project_id(p);
                 let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
                 let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
-                serde_json::json!({ "id": rel, "name": name, "path": p.display().to_string(), "open": *p == open, "modified": modified })
+                serde_json::json!({ "id": rel, "name": name, "open": *p == open, "modified": modified })
             })
             .collect();
-        serde_json::json!({ "projects": list, "root": self.opts.roots[0].display().to_string() })
+        serde_json::json!({ "projects": list })
     }
 
     /// Create `<name>.mjs` from the starter template in the first root and open it.
@@ -539,7 +611,7 @@ impl Studio {
         }
         let path = self.opts.roots[0].join(format!("{slug}.mjs"));
         if path.exists() {
-            bail!("{} already exists", path.display());
+            bail!("a project called {slug} already exists");
         }
         std::fs::write(&path, TEMPLATE.replace("__TITLE__", name.trim())).with_context(|| format!("write {}", path.display()))?;
         self.open(path.clone())?;
@@ -547,7 +619,7 @@ impl Studio {
     }
 
     /// Paths whose changes trigger a reload.
-    fn watched(&self, sc: &Scene) -> Vec<PathBuf> {
+    fn watched(sc: &Scene) -> Vec<PathBuf> {
         if !sc.is_script() {
             return vec![sc.path.clone()];
         }
@@ -573,10 +645,10 @@ impl Studio {
         files
     }
 
-    fn fingerprint(&self, sc: &Scene) -> u64 {
+    fn fingerprint(sc: &Scene) -> u64 {
         let mut h = DefaultHasher::new();
         sc.path.hash(&mut h);
-        for p in self.watched(sc) {
+        for p in Self::watched(sc) {
             if let Ok(m) = std::fs::metadata(&p) {
                 p.hash(&mut h);
                 m.len().hash(&mut h);
@@ -588,11 +660,11 @@ impl Studio {
 
     fn watch(&self) {
         let mut path = self.scene().path.clone();
-        let mut last = self.fingerprint(&self.scene());
+        let mut last = Self::fingerprint(&self.scene());
         loop {
             std::thread::sleep(WATCH_INTERVAL);
             let sc = self.scene();
-            let fp = self.fingerprint(&sc);
+            let fp = Self::fingerprint(&sc);
             if sc.path != path {
                 // Switching projects loads the new scene itself.
                 path = sc.path.clone();
@@ -600,7 +672,7 @@ impl Studio {
             } else if fp != last {
                 // Let editors finish writing before reading.
                 std::thread::sleep(Duration::from_millis(80));
-                last = self.fingerprint(&sc);
+                last = Self::fingerprint(&sc);
                 self.reload();
             }
         }
@@ -611,7 +683,49 @@ impl Studio {
         let path = url.split('?').next().unwrap_or("/").to_string();
         let q = query(&url);
         let result = match (req.method(), path.as_str()) {
-            (Method::Get, "/") => Ok(Response::from_string(INDEX_HTML).with_header(header("Content-Type", "text/html; charset=utf-8"))),
+            (Method::Get, p) if p == "/" || p.starts_with("/p/") => {
+                Ok(Response::from_string(INDEX_HTML).with_header(header("Content-Type", "text/html; charset=utf-8")))
+            }
+            (Method::Get, "/api/settings") => Ok(json(self.settings.read().unwrap().public())),
+            (Method::Post, "/api/settings") => body_json::<settings::Update>(&mut req).and_then(|u| {
+                let mut st = self.settings.write().unwrap();
+                st.apply(u);
+                settings::save(&st)?;
+                Ok(json(st.public()))
+            }),
+            (Method::Get, "/api/thumb") => {
+                let id = query_str(&q, "p").unwrap_or_default();
+                self.project_by_id(&id).with_context(|| format!("no project {id}")).and_then(|p| self.thumb_response(p))
+            }
+            (Method::Get, "/api/assets") => Ok(json(self.assets_json())),
+            (Method::Get, "/api/asset") => {
+                let path = query_str(&q, "path").and_then(|r| assets::resolve(&self.asset_root(), &r).ok()).filter(|p| p.is_file());
+                let ct = path.as_deref().map(assets::content_type).unwrap_or("application/octet-stream");
+                return serve_file(req, path, ct);
+            }
+            (Method::Get, "/api/asset/view") => {
+                let rel = query_str(&q, "path").unwrap_or_default();
+                let yaw: f32 = query_num(&q, "yaw").unwrap_or(-30.0);
+                let pitch: f32 = query_num(&q, "pitch").unwrap_or(12.0);
+                let size: u32 = query_num(&q, "s").unwrap_or(512);
+                assets::resolve(&self.asset_root(), &rel)
+                    .and_then(|_| {
+                        let _switch = self.switching.lock().unwrap();
+                        assets::view_model(&rel, yaw, pitch, size)
+                    })
+                    .and_then(|pm| jpeg(pm, None))
+                    .map(|j| Response::from_data(j).with_header(header("Content-Type", "image/jpeg")).with_header(header("Cache-Control", "no-store")))
+            }
+            (Method::Post, "/api/asset") => {
+                let rel = query_str(&q, "path").unwrap_or_default();
+                let mut body = vec![];
+                req.as_reader().take(MAX_UPLOAD).read_to_end(&mut body).context("read the upload").and_then(|_| {
+                    let path = assets::write(&self.asset_root(), &self.scene().out_dir, &rel, &body)?;
+                    // Show the new file: reload bumps the version, which drops cached frames.
+                    self.reload();
+                    Ok(json(serde_json::json!({ "path": path })))
+                })
+            }
             (Method::Get, "/api/meta") => Ok(json(self.meta())),
             (Method::Get, "/api/frame") => self.frame(&q),
             (Method::Get, "/api/still") => self.still(&q),
@@ -670,6 +784,59 @@ impl Studio {
         req.respond(resp).ok();
     }
 
+    /// The folder asset paths in the spec are relative to.
+    fn asset_root(&self) -> PathBuf {
+        self.current.read().unwrap().as_ref().map(|l| l.assets.clone()).unwrap_or_else(|| self.scene().dir.clone())
+    }
+
+    fn assets_json(&self) -> serde_json::Value {
+        let raw = self.current.read().unwrap().as_ref().map(|l| l.raw.clone()).unwrap_or_default();
+        let list = assets::list(&self.asset_root(), &self.scene().out_dir, &raw);
+        serde_json::json!({ "assets": list })
+    }
+
+    /// A project's thumbnail, rendered in a child process (the renderer's caches are global)
+    /// and cached in `out/.thumbs/` until a file in its folder changes.
+    fn thumb_response(&self, path: PathBuf) -> Result<Response<std::io::Cursor<Vec<u8>>>> {
+        let cmd = (path == self.opts.scene).then(|| self.opts.cmd.clone()).flatten();
+        let sc = Scene::new(path, cmd);
+        let dir = sc.out_dir.join(".thumbs");
+        let key = format!("{}-{:016x}", sc.stem, Self::fingerprint(&sc));
+        let (img, info) = (dir.join(format!("{key}.jpg")), dir.join(format!("{key}.json")));
+        if !img.is_file() {
+            let _one = self.thumbs.lock().unwrap();
+            if !img.is_file() {
+                std::fs::create_dir_all(&dir).with_context(|| format!("create {}", dir.display()))?;
+                // Drop older thumbnails of this scene.
+                if let Ok(rd) = std::fs::read_dir(&dir) {
+                    for e in rd.flatten() {
+                        let n = e.file_name().to_string_lossy().into_owned();
+                        if n.starts_with(&format!("{}-", sc.stem)) {
+                            std::fs::remove_file(e.path()).ok();
+                        }
+                    }
+                }
+                let exe = std::env::current_exe().context("locate gymia-render executable")?;
+                let mut c = Command::new(exe);
+                c.arg("studio-thumb").arg(&sc.path).arg(&img).arg("--fonts").arg(&self.opts.fonts);
+                if let Some(cmd) = &sc.cmd {
+                    c.arg("--cmd").arg(cmd);
+                }
+                let out = c.stdin(Stdio::null()).output().context("render the thumbnail")?;
+                if !out.status.success() {
+                    bail!("thumbnail failed: {}", tail(&out.stderr, 6));
+                }
+                std::fs::write(&info, &out.stdout).ok();
+            }
+        }
+        let data = std::fs::read(&img).with_context(|| format!("read {}", img.display()))?;
+        let meta = std::fs::read_to_string(&info).unwrap_or_else(|_| "{}".into());
+        Ok(Response::from_data(data)
+            .with_header(header("Content-Type", "image/jpeg"))
+            .with_header(header("Cache-Control", "no-store"))
+            .with_header(header("X-Meta", meta.trim())))
+    }
+
     fn meta(&self) -> serde_json::Value {
         let sc = self.scene();
         let cur = self.current.read().unwrap();
@@ -716,8 +883,26 @@ impl Studio {
         let (spec, version) = self.snapshot()?;
         let f: usize = query_num(q, "f").unwrap_or(0);
         let t = Instant::now();
-        let pm = self.render_pixmap(&spec, f)?;
-        let jpeg = jpeg(pm, query_num(q, "h"))?;
+        let want: Option<u32> = query_num(q, "h");
+        let key = (f.min(spec.frames.len() - 1), want.unwrap_or(0));
+        if let Some(hit) = self.frames.lock().unwrap().get(version, key) {
+            return Ok(Response::from_data(hit.as_slice().to_vec())
+                .with_header(header("Content-Type", "image/jpeg"))
+                .with_header(header("Cache-Control", "no-store"))
+                .with_header(header("X-Render-Ms", "0"))
+                .with_header(header("X-Spec-Version", &version.to_string())));
+        }
+        let jpeg = match want.filter(|&h| h > 0 && h < spec.height && std::env::var_os("GR_PREVIEW_DOWNSCALE").is_none()) {
+            // Draw straight at the preview size: far fewer pixels than rendering full size and shrinking.
+            Some(h) => {
+                let f = f.min(spec.frames.len() - 1);
+                video::prepare(f, f + 1)?;
+                let scene = render::Scene { defs: &spec.defs, w: spec.width, h: spec.height, prefix: None };
+                jpeg(render::render_frame_scaled(&spec, &scene, f, h as f32 / spec.height as f32), None)?
+            }
+            None => jpeg(self.render_pixmap(&spec, f)?, want)?,
+        };
+        self.frames.lock().unwrap().put(version, key, Arc::new(jpeg.clone()));
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         Ok(Response::from_data(jpeg)
             .with_header(header("Content-Type", "image/jpeg"))
@@ -890,6 +1075,55 @@ impl ai::Host for Studio {
     fn meta(&self) -> serde_json::Value {
         Studio::meta(self)
     }
+
+    fn api_key(&self) -> Option<String> {
+        self.settings.read().unwrap().anthropic_api_key.clone()
+    }
+
+    fn assets(&self) -> Vec<(String, String, bool)> {
+        self.assets_json()["assets"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|v| (v["kind"].as_str().unwrap_or("").to_string(), v["path"].as_str().unwrap_or("").to_string(), v["used"].as_bool().unwrap_or(false)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// `gymia-render studio-thumb <scene> <out.jpg> [--fonts DIR] [--cmd CMD]`: render one
+/// frame of a scene as a small JPEG and print its size, fps and frame count as JSON.
+pub fn thumb(args: Vec<String>) -> Result<()> {
+    let mut it = args.into_iter();
+    let scene = PathBuf::from(it.next().context("scene path")?);
+    let out = PathBuf::from(it.next().context("output path")?);
+    let (mut fonts, mut cmd) = (crate::default_fonts_dir(), None);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--fonts" => fonts = it.next().context("--fonts DIR")?.into(),
+            "--cmd" => cmd = Some(it.next().context("--cmd CMD")?),
+            s => bail!("unknown arg {s}"),
+        }
+    }
+    crate::text::load(&fonts)?;
+    let sc = Scene::new(scene, cmd);
+    let raw = Studio::build(&sc)?;
+    let spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
+    if spec.frames.is_empty() {
+        bail!("the spec has no frames");
+    }
+    let assets = spec.assets_dir.as_ref().map(|a| sc.dir.join(a)).unwrap_or_else(|| sc.dir.clone());
+    raster::set_assets_dir(assets);
+    video::plan(&spec)?;
+    // A frame a little past the start, when titles have usually landed.
+    let f = ((spec.frames.len() as f64) * 0.4) as usize;
+    video::prepare(f, f + 1)?;
+    let rs = render::Scene { defs: &spec.defs, w: spec.width, h: spec.height, prefix: None };
+    let pm = render::render_frame(&spec, &rs, f);
+    std::fs::write(&out, jpeg(pm, Some(480))?).with_context(|| format!("write {}", out.display()))?;
+    print!("{}", serde_json::json!({ "width": spec.width, "height": spec.height, "fps": spec.fps, "frames": spec.frames.len() }));
+    Ok(())
 }
 
 /// Encode a frame as JPEG, downscaled to height `h` when given and smaller.
@@ -991,6 +1225,20 @@ fn downscale(rgba: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_cache_evicts_oldest_and_resets_on_new_version() {
+        let mut c = FrameCache::default();
+        let big = Arc::new(vec![0u8; FRAME_CACHE_BYTES / 2 + 1]);
+        c.put(1, (0, 960), big.clone());
+        c.put(1, (1, 960), big.clone());
+        assert!(c.get(1, (0, 960)).is_none());
+        assert!(c.get(1, (1, 960)).is_some());
+        assert!(c.get(2, (1, 960)).is_none());
+        c.put(2, (5, 960), Arc::new(vec![1]));
+        assert_eq!(c.map.len(), 1);
+        assert_eq!(c.bytes, 1);
+    }
 
     #[test]
     fn strips_ansi_colours() {

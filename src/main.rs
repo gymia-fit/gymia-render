@@ -142,6 +142,9 @@ fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("studio") {
         return studio::run(std::env::args().skip(2).collect());
     }
+    if std::env::args().nth(1).as_deref() == Some("studio-thumb") {
+        return studio::thumb(std::env::args().skip(2).collect());
+    }
     if std::env::args().nth(1).as_deref() == Some("studio-env") {
         // Export the built-in "studio" world as a .hdr (e.g. to light Blender the same way).
         let out = std::env::args().nth(2).unwrap_or_else(|| "studio.hdr".into());
