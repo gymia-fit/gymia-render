@@ -627,11 +627,15 @@ fn procedural(p: &Procedural, s: &Sample, e: &mut Eval) {
             let lead = (1.0 - smoothstep(lw - aa, lw + aa, line(a))).max(1.0 - smoothstep(lw - aa, lw + aa, line(b)));
             // Warm light is uneven behind old glass: a soft blotch per pane.
             let blotch = 0.8 + 0.35 * fbm(o, 1.0 / (d * 3.0), 3, foot);
+            // Unlit windows must still read as glass, not holes: a faint ember of light
+            // deep inside, a pale lead lattice and a glossy pane that mirrors the sky.
+            let lit = lit.max(0.06);
             let k = lit * blotch * (1.0 - 0.92 * lead);
             e.emissive = e.emissive.map(|x| x * k);
-            e.base = mix3([0.05, 0.05, 0.06], [0.1, 0.1, 0.1], lead);
-            e.roughness = 0.12 + 0.6 * lead;
-            e.metallic = 0.0;
+            let tint = 0.5 + 0.5 * rand3(o[0].to_bits() as i32 >> 18, 3, 9); // old glass varies
+            e.base = mix3([0.08 * tint, 0.1 * tint, 0.12 * tint], [0.34, 0.33, 0.31], lead);
+            e.roughness = 0.05 + 0.5 * lead + 0.06 * (blotch - 0.8);
+            e.metallic = 0.65 * lead;
         }
         Surface::Ground => {
             let f = 1.0 / size;

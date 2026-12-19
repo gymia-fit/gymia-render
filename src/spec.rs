@@ -1083,3 +1083,121 @@ impl Node {
         }
     }
 }
+
+// ---------------------------------------------------------------- presets
+
+/// Built-in presets: `{ "t": "particles", "preset": "rain" }` fills every field the node
+/// does not set from the named preset (fields the node sets win; objects merge). Values
+/// like `"W*0.5"` / `"H*1.2"` scale with the spec's width and height.
+const PRESETS: &str = include_str!("presets.json");
+
+pub fn presets() -> &'static serde_json::Value {
+    static P: std::sync::LazyLock<serde_json::Value> = std::sync::LazyLock::new(|| serde_json::from_str(PRESETS).expect("presets.json"));
+    &P
+}
+
+/// Parse a spec, expanding presets.
+pub fn parse(raw: &[u8]) -> anyhow::Result<Spec> {
+    // Specs without presets skip the tree walk (big specs parse straight from bytes).
+    if !raw.windows(8).any(|w| w == b"\"preset\"") {
+        return Ok(serde_json::from_slice(raw)?);
+    }
+    let mut v: serde_json::Value = serde_json::from_slice(raw)?;
+    let (w, h) = (v.get("width").and_then(|x| x.as_f64()).unwrap_or(1080.0), v.get("height").and_then(|x| x.as_f64()).unwrap_or(1920.0));
+    expand(&mut v, w, h)?;
+    Ok(serde_json::from_value(v)?)
+}
+
+fn expand(v: &mut serde_json::Value, w: f64, h: f64) -> anyhow::Result<()> {
+    use serde_json::Value;
+    match v {
+        Value::Array(a) => a.iter_mut().try_for_each(|x| expand(x, w, h)),
+        Value::Object(o) => {
+            for x in o.values_mut() {
+                expand(x, w, h)?;
+            }
+            let Some(Value::String(name)) = o.get("preset").cloned() else { return Ok(()) };
+            // Post nodes in frames use t:"post"; the spec-level `post` has no t.
+            let kind = o.get("t").and_then(Value::as_str).unwrap_or(if o.contains_key("contrast") || o.contains_key("vignette") { "post" } else { "model" });
+            let table = presets().get(kind).and_then(Value::as_object);
+            let Some(p) = table.and_then(|t| t.get(&name)) else {
+                let names: Vec<&String> = table.map(|t| t.keys().collect()).unwrap_or_default();
+                anyhow::bail!("unknown {kind} preset \"{name}\" (have: {names:?})");
+            };
+            o.remove("preset");
+            let mut base = p.clone();
+            scale_dims(&mut base, w, h);
+            merge_under(o, base);
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Fill `o` from `base` where `o` has nothing; nested objects merge.
+fn merge_under(o: &mut serde_json::Map<String, serde_json::Value>, base: serde_json::Value) {
+    let serde_json::Value::Object(b) = base else { return };
+    for (k, bv) in b {
+        match (o.get_mut(&k), bv) {
+            (None, bv) => {
+                o.insert(k, bv);
+            }
+            (Some(serde_json::Value::Object(mine)), serde_json::Value::Object(theirs)) => merge_under(mine, serde_json::Value::Object(theirs)),
+            _ => {}
+        }
+    }
+}
+
+fn scale_dims(v: &mut serde_json::Value, w: f64, h: f64) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => {
+            let (dim, rest) = match s.split_once('*') {
+                Some(("W", r)) => (w, r),
+                Some(("H", r)) => (h, r),
+                _ => return,
+            };
+            if let Ok(k) = rest.trim().parse::<f64>() {
+                *v = serde_json::json!(dim * k);
+            }
+        }
+        Value::Array(a) => a.iter_mut().for_each(|x| scale_dims(x, w, h)),
+        Value::Object(o) => o.values_mut().for_each(|x| scale_dims(x, w, h)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod preset_tests {
+    use super::*;
+
+    #[test]
+    fn preset_fills_missing_fields_and_user_wins() {
+        let raw = br#"{"width":1000,"height":2000,"fps":30,"frames":[[
+            {"t":"particles","preset":"rain","time":1,"rate":50},
+            {"t":"model","src":"a.glb","w":10,"h":10,"preset":"moonlit","fog":{"density":0.9}},
+            {"t":"post","preset":"night","grain":0.1}
+        ]]}"#;
+        let v: serde_json::Value = {
+            let mut v: serde_json::Value = serde_json::from_slice(raw).unwrap();
+            expand(&mut v, 1000.0, 2000.0).unwrap();
+            v
+        };
+        let f = &v["frames"][0];
+        assert_eq!(f[0]["rate"], 50);
+        assert_eq!(f[0]["sprite"], "spark");
+        assert_eq!(f[0]["x"], 750.0, "W*0.75 scaled");
+        assert_eq!(f[1]["fog"]["density"], 0.9, "user value kept");
+        assert_eq!(f[1]["fog"]["scatter"], 1.0, "nested default filled");
+        assert_eq!(f[2]["grain"], 0.1);
+        assert!(f[2].get("preset").is_none());
+        assert!(parse(raw).is_ok());
+    }
+
+    #[test]
+    fn unknown_preset_lists_the_names() {
+        let raw = br#"{"width":10,"height":10,"fps":30,"frames":[[{"t":"particles","preset":"lava"}]]}"#;
+        let e = parse(raw).err().expect("must fail").to_string();
+        assert!(e.contains("rain") && e.contains("lava"), "{e}");
+    }
+}
