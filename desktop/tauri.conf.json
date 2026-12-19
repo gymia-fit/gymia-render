@@ -1,0 +1,30 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Gymia Render Studio",
+  "mainBinaryName": "gymia-render-studio",
+  "version": "0.1.0",
+  "identifier": "fit.gymia.render.studio",
+  "build": {
+    "frontendDist": "ui",
+    "beforeDevCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/prepare-sidecar.ps1",
+    "beforeBuildCommand": "powershell -NoProfile -ExecutionPolicy Bypass -File desktop/prepare-sidecar.ps1"
+  },
+  "app": {
+    "windows": [],
+    "security": { "csp": null }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "publisher": "Gymia",
+    "shortDescription": "Make videos from code, with live preview and AI edits",
+    "category": "Video",
+    "icon": ["icons/32x32.png", "icons/128x128.png", "icons/128x128@2x.png", "icons/icon.ico"],
+    "externalBin": ["binaries/gymia-render"],
+    "resources": { "../fonts/": "fonts/" },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "installMode": "currentUser" }
+    }
+  }
+}

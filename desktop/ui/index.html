@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Gymia Render Studio</title>
+<style>
+  html, body { height: 100%; margin: 0; }
+  body { background: #0d0e12; color: #8b91a1; font: 14px/1.5 system-ui, "Segoe UI", sans-serif; display: grid; place-items: center; }
+  .box { display: grid; justify-items: center; gap: 14px; max-width: 520px; padding: 24px; text-align: center; }
+  .spin { width: 28px; height: 28px; border-radius: 50%; border: 3px solid #262a34; border-top-color: #8b6cff; animation: s .8s linear infinite; }
+  @keyframes s { to { transform: rotate(1turn); } }
+  #msg { white-space: pre-wrap; }
+  .err #msg { color: #ffd6da; font: 12px/1.5 ui-monospace, Consolas, monospace; text-align: left; }
+  .err .spin { display: none; }
+  @media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+</style>
+</head>
+<body>
+<div class="box" id="box"><div class="spin"></div><div id="msg">Starting…</div></div>
+<script>
+  window.showError = (text) => {
+    document.getElementById("box").classList.add("err");
+    document.getElementById("msg").textContent = text;
+  };
+</script>
+</body>
+</html>

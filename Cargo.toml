@@ -8,7 +8,7 @@ repository = "https://github.com/gymia-fit/gymia-render"
 readme = "README.md"
 keywords = ["video", "render", "motion-graphics", "ffmpeg", "tiny-skia"]
 categories = ["multimedia::video", "rendering", "command-line-utilities"]
-exclude = ["examples/out/*"]
+exclude = ["examples/out/*", "desktop/*"]
 
 [dependencies]
 anyhow = "1"

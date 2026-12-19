@@ -85,9 +85,17 @@ fn parse_opts(args: Vec<String>) -> Result<Opts> {
     }
     opts.scene = match first {
         Some(f) => f,
-        None => find_scenes(&opts.roots).into_iter().next().with_context(|| {
-            format!("no scenes in {}: a scene is a .json spec or a script that reads GYMIA_RENDER_STUDIO", opts.roots[0].display())
-        })?,
+        None => match find_scenes(&opts.roots).into_iter().next() {
+            Some(f) => f,
+            None => {
+                // An empty folder: start it with one project.
+                let p = opts.roots[0].join("my-first-video.mjs");
+                std::fs::write(&p, TEMPLATE.replace("__TITLE__", "My first video"))
+                    .with_context(|| format!("no scenes in {}, and writing a starter failed", opts.roots[0].display()))?;
+                eprintln!("gymia-render studio: no scenes in {}, wrote {}", opts.roots[0].display(), p.display());
+                p
+            }
+        },
     };
     Ok(opts)
 }
@@ -210,6 +218,8 @@ struct Studio {
     /// Held while building, so concurrent requests wait for one build.
     audio: Mutex<Option<PreviewAudio>>,
     settings: RwLock<settings::Settings>,
+    /// Encoded preview frames of the current version, most recent last.
+    frames: Mutex<FrameCache>,
     /// Serialises thumbnail builds so a grid of projects does not start them all at once.
     thumbs: Mutex<()>,
     #[cfg(feature = "ai")]
@@ -235,6 +245,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         job: Mutex::new(Job::default()),
         audio: Mutex::new(None),
         settings: RwLock::new(settings::load()),
+        frames: Mutex::new(FrameCache::default()),
         thumbs: Mutex::new(()),
         #[cfg(feature = "ai")]
         ai: Arc::new(ai::Agent::default()),
@@ -244,6 +255,12 @@ pub fn run(args: Vec<String>) -> Result<()> {
     let (server, port) = bind(studio.opts.port)?;
     let url = format!("http://127.0.0.1:{port}");
     eprintln!("gymia-render studio: {} -> {url}  (Ctrl+C to stop)", studio.opts.scene.display());
+    {
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        writeln!(out, "GYMIA_STUDIO_URL={url}").ok();
+        out.flush().ok();
+    }
     if studio.opts.open {
         open_browser(&url);
     }
@@ -278,6 +295,12 @@ fn strip_verbatim(p: PathBuf) -> PathBuf {
 }
 
 fn bind(port: u16) -> Result<(Server, u16)> {
+    if port == 0 {
+        // Any free port, chosen by the OS (the desktop app reads it from stdout).
+        let s = Server::http(("127.0.0.1", 0)).map_err(|e| anyhow!("bind: {e}"))?;
+        let p = s.server_addr().to_ip().map(|a| a.port()).context("no port")?;
+        return Ok((s, p));
+    }
     for p in port..port.saturating_add(20) {
         if let Ok(s) = Server::http(("127.0.0.1", p)) {
             return Ok((s, p));
@@ -373,6 +396,45 @@ struct NewProject {
 }
 
 const MAX_BODY: u64 = 1 << 20;
+/// Bytes of encoded preview frames kept in memory.
+const FRAME_CACHE_BYTES: usize = 192 << 20;
+
+/// Preview JPEGs keyed by (spec version, frame, height); cleared when the version changes.
+#[derive(Default)]
+struct FrameCache {
+    version: u64,
+    map: std::collections::HashMap<(usize, u32), Arc<Vec<u8>>>,
+    order: std::collections::VecDeque<(usize, u32)>,
+    bytes: usize,
+}
+
+impl FrameCache {
+    fn get(&mut self, version: u64, key: (usize, u32)) -> Option<Arc<Vec<u8>>> {
+        if self.version != version {
+            return None;
+        }
+        self.map.get(&key).cloned()
+    }
+
+    fn put(&mut self, version: u64, key: (usize, u32), data: Arc<Vec<u8>>) {
+        if self.version != version {
+            *self = FrameCache { version, ..Default::default() };
+        }
+        self.bytes += data.len();
+        if let Some(old) = self.map.insert(key, data) {
+            self.bytes -= old.len();
+        } else {
+            self.order.push_back(key);
+        }
+        while self.bytes > FRAME_CACHE_BYTES {
+            let Some(k) = self.order.pop_front() else { break };
+            if let Some(d) = self.map.remove(&k) {
+                self.bytes -= d.len();
+            }
+        }
+    }
+}
+
 /// Largest asset upload.
 const MAX_UPLOAD: u64 = 1 << 30;
 
@@ -549,7 +611,7 @@ impl Studio {
         }
         let path = self.opts.roots[0].join(format!("{slug}.mjs"));
         if path.exists() {
-            bail!("{} already exists", path.display());
+            bail!("a project called {slug} already exists");
         }
         std::fs::write(&path, TEMPLATE.replace("__TITLE__", name.trim())).with_context(|| format!("write {}", path.display()))?;
         self.open(path.clone())?;
@@ -659,6 +721,8 @@ impl Studio {
                 let mut body = vec![];
                 req.as_reader().take(MAX_UPLOAD).read_to_end(&mut body).context("read the upload").and_then(|_| {
                     let path = assets::write(&self.asset_root(), &self.scene().out_dir, &rel, &body)?;
+                    // Show the new file: reload bumps the version, which drops cached frames.
+                    self.reload();
                     Ok(json(serde_json::json!({ "path": path })))
                 })
             }
@@ -819,8 +883,26 @@ impl Studio {
         let (spec, version) = self.snapshot()?;
         let f: usize = query_num(q, "f").unwrap_or(0);
         let t = Instant::now();
-        let pm = self.render_pixmap(&spec, f)?;
-        let jpeg = jpeg(pm, query_num(q, "h"))?;
+        let want: Option<u32> = query_num(q, "h");
+        let key = (f.min(spec.frames.len() - 1), want.unwrap_or(0));
+        if let Some(hit) = self.frames.lock().unwrap().get(version, key) {
+            return Ok(Response::from_data(hit.as_slice().to_vec())
+                .with_header(header("Content-Type", "image/jpeg"))
+                .with_header(header("Cache-Control", "no-store"))
+                .with_header(header("X-Render-Ms", "0"))
+                .with_header(header("X-Spec-Version", &version.to_string())));
+        }
+        let jpeg = match want.filter(|&h| h > 0 && h < spec.height && std::env::var_os("GR_PREVIEW_DOWNSCALE").is_none()) {
+            // Draw straight at the preview size: far fewer pixels than rendering full size and shrinking.
+            Some(h) => {
+                let f = f.min(spec.frames.len() - 1);
+                video::prepare(f, f + 1)?;
+                let scene = render::Scene { defs: &spec.defs, w: spec.width, h: spec.height, prefix: None };
+                jpeg(render::render_frame_scaled(&spec, &scene, f, h as f32 / spec.height as f32), None)?
+            }
+            None => jpeg(self.render_pixmap(&spec, f)?, want)?,
+        };
+        self.frames.lock().unwrap().put(version, key, Arc::new(jpeg.clone()));
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         Ok(Response::from_data(jpeg)
             .with_header(header("Content-Type", "image/jpeg"))
@@ -1143,6 +1225,20 @@ fn downscale(rgba: &[u8], w: u32, h: u32, tw: u32, th: u32) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_cache_evicts_oldest_and_resets_on_new_version() {
+        let mut c = FrameCache::default();
+        let big = Arc::new(vec![0u8; FRAME_CACHE_BYTES / 2 + 1]);
+        c.put(1, (0, 960), big.clone());
+        c.put(1, (1, 960), big.clone());
+        assert!(c.get(1, (0, 960)).is_none());
+        assert!(c.get(1, (1, 960)).is_some());
+        assert!(c.get(2, (1, 960)).is_none());
+        c.put(2, (5, 960), Arc::new(vec![1]));
+        assert_eq!(c.map.len(), 1);
+        assert_eq!(c.bytes, 1);
+    }
 
     #[test]
     fn strips_ansi_colours() {

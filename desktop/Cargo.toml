@@ -1,0 +1,18 @@
+[package]
+name = "gymia-render-studio"
+version = "0.1.0"
+edition = "2021"
+description = "Desktop app for the gymia-render studio"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1

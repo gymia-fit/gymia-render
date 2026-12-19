@@ -84,6 +84,23 @@ gymia-render studio examples
   folder) or set as `ANTHROPIC_API_KEY`. API usage is billed to your Anthropic
   account. Build without it: `--no-default-features`.
 
+### Desktop app (Windows)
+
+The studio also ships as an installable app: it keeps your projects in
+`Documents\Gymia Render` (starting you off with one) and opens in its own window.
+Build the installer from `desktop/` with the [Tauri CLI](https://v2.tauri.app):
+
+```sh
+cargo install tauri-cli --version "^2" --locked
+cd desktop
+cargo tauri build
+```
+
+This builds `gymia-render` too and writes the installers to
+`desktop/target/release/bundle/` (`nsis/*-setup.exe` and `msi/*.msi`). Like the
+command line, the app needs `ffmpeg` on PATH to export MP4s, Node.js for `.mjs`
+scenes, and `codemap` for Edit with AI.
+
 The scene can be a spec JSON file or a script. Scripts (`.mjs`, `.js`, or `.ts` on
 Node 22.6+) run again on every save, with `GYMIA_RENDER_STUDIO=1` set, and print
 the spec JSON to stdout:

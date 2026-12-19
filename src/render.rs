@@ -836,6 +836,21 @@ fn paint_text(ctx: &mut Ctx, t: Transform, tx: &Text, laid: &Laid, box_w: f32, o
 
 pub static PROF: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<String, Vec<f64>>>> = std::sync::LazyLock::new(Default::default);
 
+/// Frame `idx` drawn at `scale` (0 < scale <= 1) of the spec size, for fast previews.
+/// Layout is unchanged; everything is drawn through one scale transform.
+pub fn render_frame_scaled(spec: &Spec, scene: &Scene, idx: usize, scale: f32) -> Pixmap {
+    let w = ((spec.width as f32 * scale).round() as u32).max(1);
+    let h = ((spec.height as f32 * scale).round() as u32).max(1);
+    let mut pm = Pixmap::new(w, h).unwrap();
+    pm.fill(parse_color(&spec.background));
+    let mut ctx = Ctx { pm: &mut pm, mask: None };
+    let t = Transform::from_scale(w as f32 / spec.width as f32, h as f32 / spec.height as f32);
+    for n in &spec.frames[idx] {
+        scene.paint_root(n, &mut ctx, t, 1.0);
+    }
+    pm
+}
+
 pub fn render_frame(spec: &Spec, scene: &Scene, idx: usize) -> Pixmap {
     let fresh = || {
         let mut pm = Pixmap::new(spec.width, spec.height).unwrap();
