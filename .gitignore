@@ -2,3 +2,4 @@
 examples/out/
 examples/*.json
 /.claude/
+eval-out/
