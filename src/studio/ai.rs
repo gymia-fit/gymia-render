@@ -1,0 +1,571 @@
+//! The studio's AI prompt: sends a request to Claude (Anthropic API), which edits the
+//! scene through [codemap](https://github.com/gymia-fit/codemap) tools, then checks the
+//! scene loads and looks at the frames it changed.
+//!
+//! Credentials come from the environment, as the Anthropic SDK resolves them:
+//! `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, or an `ant auth login` profile.
+//! The codemap binary is `codemap` on PATH, or the path in `CODEMAP`.
+
+use anyhow::{anyhow, bail, Context, Result};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+const MODEL: &str = "claude-opus-5-5";
+const MAX_TOKENS: i64 = 16000;
+const MAX_TURNS: usize = 40;
+/// Longest tool output sent back to the model.
+const MAX_TOOL_OUTPUT: usize = 60_000;
+/// Height of the frames the model looks at.
+const VIEW_HEIGHT: u32 = 768;
+/// Files the model reads and edits with codemap, never whole.
+const CODE_EXTS: [&str; 7] = ["ts", "tsx", "js", "jsx", "mjs", "cjs", "rs"];
+const SPEC_TS: &str = include_str!("../../ts/spec.ts");
+
+/// What the agent needs from the studio.
+pub trait Host: Send + Sync {
+    /// The open scene file.
+    fn scene_path(&self) -> PathBuf;
+    /// Folders the agent may read and write in.
+    fn roots(&self) -> Vec<PathBuf>;
+    /// Reload the scene; a one-line summary, or the load error.
+    fn check(&self) -> Result<String>;
+    /// A preview frame as JPEG, downscaled to height `h`.
+    fn frame_jpeg(&self, frame: usize, h: u32) -> Result<Vec<u8>>;
+    /// Size, fps, frame count and the load error, for the prompt.
+    fn meta(&self) -> serde_json::Value;
+}
+
+#[derive(Clone, serde::Serialize)]
+pub struct Entry {
+    /// `user`, `assistant`, `tool`, `result`, `error` or `done`.
+    kind: &'static str,
+    text: String,
+}
+
+#[derive(Default)]
+struct State {
+    running: bool,
+    log: Vec<Entry>,
+    /// The scene the conversation is about, and the messages so far.
+    convo: Option<(PathBuf, Vec<BetaMessageParam>)>,
+    cancel: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub struct Agent {
+    state: Mutex<State>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct PromptRequest {
+    prompt: String,
+    /// The frame the user is looking at.
+    #[serde(default)]
+    frame: usize,
+}
+
+use anthropic::types::beta::messages::{
+    BetaBase64ImageSourceMediaType, BetaCacheControlEphemeral, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaImageBlockParam,
+    BetaImageBlockParamSource, BetaMessage, BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTextBlockParam,
+    BetaThinkingConfigAdaptive, BetaTool, BetaToolInputSchema, BetaToolResultBlockParam, BetaToolResultBlockParamContent,
+    BetaToolResultBlockParamContentItem, BetaToolUseBlock, MessageCreateParams,
+};
+
+impl Agent {
+    pub fn status(&self, since: usize) -> serde_json::Value {
+        let s = self.state.lock().unwrap();
+        let since = since.min(s.log.len());
+        serde_json::json!({
+            "running": s.running,
+            "total": s.log.len(),
+            "entries": &s.log[since..],
+            "turns": s.convo.as_ref().map(|(_, m)| m.len()).unwrap_or(0),
+        })
+    }
+
+    /// Forget the conversation (not while it runs).
+    pub fn reset(&self) -> Result<()> {
+        let mut s = self.state.lock().unwrap();
+        if s.running {
+            bail!("the AI is still working; stop it first");
+        }
+        s.convo = None;
+        s.log.clear();
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        self.state.lock().unwrap().cancel.store(true, Ordering::SeqCst);
+    }
+
+    /// Start working on a prompt in the background.
+    pub fn start(self: &Arc<Self>, host: Arc<dyn Host>, req: PromptRequest) -> Result<()> {
+        let prompt = req.prompt.trim().to_string();
+        if prompt.is_empty() {
+            bail!("the prompt is empty");
+        }
+        // Any exit status will do (`--help` exits 2): only whether it runs matters.
+        Command::new(codemap_bin()).arg("--help").stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|_| {
+            anyhow!("codemap is not installed. Install it with: cargo install --git https://github.com/gymia-fit/codemap (or set CODEMAP to its path)")
+        })?;
+        let scene = host.scene_path();
+        let mut s = self.state.lock().unwrap();
+        if s.running {
+            bail!("the AI is already working on a prompt");
+        }
+        let history = match s.convo.take() {
+            Some((p, m)) if p == scene => m,
+            _ => {
+                s.log.clear();
+                vec![]
+            }
+        };
+        s.running = true;
+        s.cancel = Arc::new(AtomicBool::new(false));
+        s.log.push(Entry { kind: "user", text: prompt.clone() });
+        let cancel = s.cancel.clone();
+        drop(s);
+
+        let agent = self.clone();
+        std::thread::spawn(move || {
+            let messages = Arc::new(Mutex::new(history));
+            let result = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .context("start the async runtime")
+                .and_then(|rt| rt.block_on(agent.run(host.as_ref(), &prompt, req.frame, &messages, &cancel)));
+            let mut s = agent.state.lock().unwrap();
+            match result {
+                Ok(text) => s.log.push(Entry { kind: "done", text }),
+                Err(e) => s.log.push(Entry { kind: "error", text: format!("{e:#}") }),
+            }
+            let messages = std::mem::take(&mut *messages.lock().unwrap());
+            s.convo = Some((scene, messages));
+            s.running = false;
+        });
+        Ok(())
+    }
+
+    fn push(&self, kind: &'static str, text: impl Into<String>) {
+        self.state.lock().unwrap().log.push(Entry { kind, text: text.into() });
+    }
+
+    async fn run(
+        &self,
+        host: &dyn Host,
+        prompt: &str,
+        frame: usize,
+        messages: &Mutex<Vec<BetaMessageParam>>,
+        cancel: &AtomicBool,
+    ) -> Result<String> {
+        let client = anthropic::Client::from_env().map_err(|e| {
+            anyhow!("no Anthropic credentials ({e}). Run `ant auth login`, or set ANTHROPIC_API_KEY, then restart the studio.")
+        })?;
+        let scene = host.scene_path();
+        let dir = scene.parent().map(Path::to_path_buf).unwrap_or_default();
+        let rel = scene.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        // The harness runs `codemap map` itself so the model starts with the scene's outline.
+        let map = codemap(&["map", &rel], None, &dir).unwrap_or_else(|e| format!("(codemap map failed: {e:#})"));
+        let meta = host.meta();
+        let user = format!(
+            "<scene file=\"{rel}\" folder=\"{}\">\n{}\n</scene>\n\n<code_map>\n{map}\n</code_map>\n\nThe user is looking at frame {frame} ({:.2} s).\n\n<request>\n{prompt}\n</request>",
+            dir.display(),
+            serde_json::to_string_pretty(&meta).unwrap_or_default(),
+            frame as f64 / meta["fps"].as_f64().unwrap_or(30.0),
+        );
+        messages.lock().unwrap().push(BetaMessageParam::user(user));
+
+        let mut last_text = String::new();
+        for _ in 0..MAX_TURNS {
+            if cancel.load(Ordering::SeqCst) {
+                return Ok("Stopped.".into());
+            }
+            let params = self.params(messages.lock().unwrap().clone());
+            let mut reply: BetaMessage = client
+                .beta()
+                .messages()
+                .create(&params)
+                .await
+                .map_err(api_error)?;
+            drop_refused_attempt(&mut reply);
+            for b in &reply.content {
+                if let BetaContentBlock::Text(t) = b {
+                    if !t.text.trim().is_empty() {
+                        last_text = t.text.clone();
+                        self.push("assistant", t.text.clone());
+                    }
+                }
+            }
+            reply.content.retain(|b| !matches!(b, BetaContentBlock::Text(t) if t.text.is_empty()));
+            match reply.stop_reason.clone() {
+                Some(BetaStopReason::ToolUse) => {
+                    let calls: Vec<BetaToolUseBlock> = reply.tool_uses().cloned().collect();
+                    let results: Vec<BetaToolResultBlockParam> = calls.iter().map(|c| self.run_tool(host, c)).collect();
+                    let mut m = messages.lock().unwrap();
+                    m.push(reply.into());
+                    m.push(BetaMessageParam::user(results));
+                }
+                Some(BetaStopReason::PauseTurn) => messages.lock().unwrap().push(reply.into()),
+                Some(BetaStopReason::EndTurn) | Some(BetaStopReason::StopSequence) => {
+                    messages.lock().unwrap().push(reply.into());
+                    return Ok(if last_text.is_empty() { "Done.".into() } else { String::new() });
+                }
+                Some(BetaStopReason::Refusal) => bail!("Claude declined this request ({:?})", reply.stop_details),
+                Some(BetaStopReason::MaxTokens) => bail!("the reply was cut off at {MAX_TOKENS} tokens; try a smaller request"),
+                other => bail!("stopped: {other:?}"),
+            }
+        }
+        bail!("no final answer after {MAX_TURNS} steps")
+    }
+
+    fn params(&self, messages: Vec<BetaMessageParam>) -> MessageCreateParams {
+        let mut p = MessageCreateParams::new(MODEL, messages, MAX_TOKENS)
+            .system([BetaTextBlockParam::new(system_prompt())])
+            .thinking(BetaThinkingConfigAdaptive::new())
+            .output_config(BetaOutputConfig::new().effort(BetaEffortLevel::High))
+            .cache_control(BetaCacheControlEphemeral::new())
+            .add_beta("server-side-fallback-2026-07-01")
+            .fallbacks(BetaFallbacksParam::Default);
+        for t in tools() {
+            p = p.add_tool(t);
+        }
+        p
+    }
+
+    fn run_tool(&self, host: &dyn Host, call: &BetaToolUseBlock) -> BetaToolResultBlockParam {
+        let input: serde_json::Value = call.parse_input().unwrap_or(serde_json::Value::Null);
+        self.push("tool", describe_call(&call.name, &input));
+        match exec_tool(host, &call.name, &input) {
+            Ok(Output::Text(t)) => {
+                self.push("result", first_lines(&t, 6));
+                call.result(clip(t))
+            }
+            Ok(Output::Image(jpeg, caption)) => {
+                self.push("result", caption.clone());
+                use base64::Engine;
+                let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
+                let image = BetaImageBlockParam::new(BetaImageBlockParamSource::base64(data, BetaBase64ImageSourceMediaType::Jpeg));
+                let items: Vec<BetaToolResultBlockParamContentItem> = vec![caption.into(), image.into()];
+                call.result(BetaToolResultBlockParamContent::Blocks(items))
+            }
+            Err(e) => {
+                let msg = format!("{e:#}");
+                self.push("result", format!("error: {}", first_lines(&msg, 4)));
+                call.error_result(clip(msg))
+            }
+        }
+    }
+}
+
+fn api_error(e: anthropic::CallError) -> anyhow::Error {
+    let auth = matches!(&e, anthropic::CallError::Api(api) if api.kind() == anthropic::ApiErrorKind::Authentication);
+    let msg = e.to_string();
+    if auth || msg.contains("credential") {
+        anyhow!("Anthropic API: {msg}\n\nSign in with `ant auth login`, or set ANTHROPIC_API_KEY, then restart the studio.")
+    } else {
+        anyhow!("Anthropic API: {msg}")
+    }
+}
+
+/// With a server-side fallback, the thinking and tool calls before the last `fallback`
+/// block come from the model that declined; the API rejects them when sent back.
+fn drop_refused_attempt(reply: &mut BetaMessage) {
+    let Some(last) = reply.content.iter().rposition(|b| b.kind() == "fallback") else { return };
+    let mut i = 0;
+    reply.content.retain(|b| {
+        let keep = i >= last || !matches!(b, BetaContentBlock::Thinking(_) | BetaContentBlock::RedactedThinking(_) | BetaContentBlock::ToolUse(_));
+        i += 1;
+        keep
+    });
+}
+
+fn system_prompt() -> String {
+    format!(
+        r#"You edit video scenes for gymia-render inside its studio, a live preview app. The user types a request; you change the scene so the preview shows what they asked for.
+
+How a scene works: a scene is a Node.js script (.mjs/.js/.ts) that builds a JSON spec and, when the environment variable GYMIA_RENDER_STUDIO is set, prints the spec JSON to stdout. The spec is immediate mode: the script evaluates its animation math for every frame and returns that frame's node list. Keep that stdout contract intact. A scene can also be a plain spec .json file. The studio reloads the preview whenever a file in the scene folder is saved. Asset paths (images, audio, video, models) are relative to the scene folder.
+
+The spec format, as TypeScript types:
+<spec_ts>
+{SPEC_TS}
+</spec_ts>
+
+Read and edit code only through the codemap tools. They save most of the tokens and steps of reading whole files. Work in few tool calls:
+1. The scene's code map is already in the request. Call codemap_map only for other files (for example a helper the scene imports), and codemap_find for a name you cannot place.
+2. Call codemap_show for every declaration body you must see, several symbols in one call. Never ask for a whole source file.
+3. Make every edit: codemap_replace for a changed declaration, codemap_add for new code after a declaration. Both refuse an edit that would break the syntax. Use write_file only for a new file, or for a file codemap cannot parse (such as a .json spec).
+4. Call check_scene. If the scene fails to load, fix it and check again.
+5. Call view_frame on one or two frames that show the change, and fix what looks wrong (overlaps, text off screen or cut off, unreadable contrast, timing).
+
+Keep the scene's existing style, structure and timing unless the user asks to change them. Make the change the user asked for and nothing more. When you finish, reply in one to three short sentences: what changed, and on which frames or seconds to look. No code in the reply."#
+    )
+}
+
+fn tool(name: &str, description: &str, schema: serde_json::Value) -> BetaTool {
+    let schema = BetaToolInputSchema::try_from(schema).expect("valid tool schema");
+    BetaTool::new(name, schema).description(description.to_string())
+}
+
+fn tools() -> Vec<BetaTool> {
+    use serde_json::json;
+    let file = json!({ "type": "string", "description": "Path relative to the scene folder" });
+    vec![
+        tool(
+            "codemap_map",
+            "Signatures of every declaration in the given files or folders, with line ranges (`codemap map`).",
+            json!({ "type": "object", "properties": { "paths": { "type": "array", "items": file, "minItems": 1 } }, "required": ["paths"], "additionalProperties": false }),
+        ),
+        tool(
+            "codemap_show",
+            "The code of one or more declarations in a file (`codemap show`). Name methods as Class.method.",
+            json!({ "type": "object", "properties": { "file": file, "symbols": { "type": "array", "items": { "type": "string" }, "minItems": 1 } }, "required": ["file", "symbols"], "additionalProperties": false }),
+        ),
+        tool(
+            "codemap_find",
+            "Where a name is declared and every line that references it (`codemap find`).",
+            json!({ "type": "object", "properties": { "name": { "type": "string" }, "dir": { "type": "string", "description": "Folder relative to the scene folder; default the scene folder" } }, "required": ["name"], "additionalProperties": false }),
+        ),
+        tool(
+            "codemap_replace",
+            "Replace one whole declaration with new code (`codemap replace`). The code must be the complete declaration. Refuses code that breaks the file's syntax.",
+            json!({ "type": "object", "properties": { "file": file, "symbol": { "type": "string" }, "code": { "type": "string" } }, "required": ["file", "symbol", "code"], "additionalProperties": false }),
+        ),
+        tool(
+            "codemap_add",
+            "Insert new code after a declaration, keeping indentation (`codemap add --after`). Refuses code that breaks the file's syntax.",
+            json!({ "type": "object", "properties": { "file": file, "after": { "type": "string", "description": "The declaration to insert after" }, "code": { "type": "string" } }, "required": ["file", "after", "code"], "additionalProperties": false }),
+        ),
+        tool(
+            "write_file",
+            "Write a whole file. Only for a new file, or a file codemap cannot parse (such as .json). Existing code files must be edited with codemap_replace / codemap_add.",
+            json!({ "type": "object", "properties": { "path": file, "content": { "type": "string" } }, "required": ["path", "content"], "additionalProperties": false }),
+        ),
+        tool(
+            "read_file",
+            "Read a file codemap cannot parse (such as a .json spec or a text asset). Code files must be read with codemap_show.",
+            json!({ "type": "object", "properties": { "path": file }, "required": ["path"], "additionalProperties": false }),
+        ),
+        tool(
+            "check_scene",
+            "Reload the scene in the studio. Returns its size, fps and frame count, or the error that stops it from loading.",
+            json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        ),
+        tool(
+            "view_frame",
+            "Render one frame of the loaded scene and look at it. Give a frame number or a time in seconds.",
+            json!({ "type": "object", "properties": { "frame": { "type": "integer", "minimum": 0 }, "seconds": { "type": "number", "minimum": 0 } }, "additionalProperties": false }),
+        ),
+    ]
+}
+
+enum Output {
+    Text(String),
+    Image(Vec<u8>, String),
+}
+
+fn str_arg<'a>(input: &'a serde_json::Value, key: &str) -> Result<&'a str> {
+    input[key].as_str().with_context(|| format!("missing `{key}`"))
+}
+
+fn exec_tool(host: &dyn Host, name: &str, input: &serde_json::Value) -> Result<Output> {
+    let scene = host.scene_path();
+    let dir = scene.parent().map(Path::to_path_buf).unwrap_or_default();
+    let roots = host.roots();
+    let path = |p: &str| inside(&dir, &roots, p);
+    let text = match name {
+        "codemap_map" => {
+            let paths: Vec<String> = input["paths"].as_array().context("missing `paths`")?.iter().filter_map(|v| v.as_str()).map(String::from).collect();
+            let mut args = vec!["map".to_string()];
+            for p in &paths {
+                args.push(rel_arg(&dir, &path(p)?));
+            }
+            codemap(&args.iter().map(String::as_str).collect::<Vec<_>>(), None, &dir)?
+        }
+        "codemap_show" => {
+            let file = rel_arg(&dir, &path(str_arg(input, "file")?)?);
+            let symbols = input["symbols"].as_array().context("missing `symbols`")?;
+            let mut out = vec![];
+            for s in symbols.iter().filter_map(|v| v.as_str()) {
+                out.push(codemap(&["show", &file, s], None, &dir).unwrap_or_else(|e| format!("{s}: {e:#}")));
+            }
+            out.join("\n\n")
+        }
+        "codemap_find" => {
+            let d = match input["dir"].as_str() {
+                Some(d) => rel_arg(&dir, &path(d)?),
+                None => ".".into(),
+            };
+            codemap(&["find", str_arg(input, "name")?, &d], None, &dir)?
+        }
+        "codemap_replace" => {
+            let file = rel_arg(&dir, &path(str_arg(input, "file")?)?);
+            let out = codemap(&["replace", &file, str_arg(input, "symbol")?], Some(str_arg(input, "code")?), &dir)?;
+            if out.trim().is_empty() { "replaced".into() } else { out }
+        }
+        "codemap_add" => {
+            let file = rel_arg(&dir, &path(str_arg(input, "file")?)?);
+            let out = codemap(&["add", &file, "--after", str_arg(input, "after")?], Some(str_arg(input, "code")?), &dir)?;
+            if out.trim().is_empty() { "added".into() } else { out }
+        }
+        "write_file" => {
+            let p = path(str_arg(input, "path")?)?;
+            if p.is_file() && is_code(&p) {
+                bail!("{} already exists and is code: edit it with codemap_replace or codemap_add", p.display());
+            }
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let content = str_arg(input, "content")?;
+            std::fs::write(&p, content).with_context(|| format!("write {}", p.display()))?;
+            format!("wrote {} ({} bytes)", p.display(), content.len())
+        }
+        "read_file" => {
+            let p = path(str_arg(input, "path")?)?;
+            if is_code(&p) {
+                bail!("{} is code: read it with codemap_map and codemap_show", p.display());
+            }
+            std::fs::read_to_string(&p).with_context(|| format!("read {}", p.display()))?
+        }
+        "check_scene" => host.check()?,
+        "view_frame" => {
+            let meta = host.meta();
+            let frames = meta["frames"].as_u64().context("the scene has not loaded; call check_scene")? as usize;
+            let fps = meta["fps"].as_f64().unwrap_or(30.0);
+            let f = match (input["frame"].as_u64(), input["seconds"].as_f64()) {
+                (Some(f), _) => f as usize,
+                (None, Some(s)) => (s * fps).round() as usize,
+                _ => 0,
+            }
+            .min(frames.saturating_sub(1));
+            let jpeg = host.frame_jpeg(f, VIEW_HEIGHT)?;
+            return Ok(Output::Image(jpeg, format!("frame {f} of {frames} ({:.2} s)", f as f64 / fps)));
+        }
+        other => bail!("unknown tool {other}"),
+    };
+    Ok(Output::Text(text))
+}
+
+fn is_code(p: &Path) -> bool {
+    p.extension().map(|e| CODE_EXTS.contains(&e.to_string_lossy().to_lowercase().as_str())).unwrap_or(false)
+}
+
+/// Resolve `p` against the scene folder and refuse anything outside the allowed roots.
+fn inside(dir: &Path, roots: &[PathBuf], p: &str) -> Result<PathBuf> {
+    let joined = dir.join(p);
+    let mut clean = PathBuf::new();
+    for c in joined.components() {
+        match c {
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            std::path::Component::CurDir => {}
+            c => clean.push(c),
+        }
+    }
+    if !roots.iter().any(|r| clean.starts_with(r)) {
+        bail!("{p} is outside the project folder");
+    }
+    Ok(clean)
+}
+
+/// A path codemap gets as an argument: relative to the scene folder when inside it.
+fn rel_arg(dir: &Path, p: &Path) -> String {
+    p.strip_prefix(dir).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.display().to_string())
+}
+
+fn codemap_bin() -> String {
+    std::env::var("CODEMAP").unwrap_or_else(|_| "codemap".into())
+}
+
+/// Run codemap in `cwd`, with `stdin` as the code for add/replace. Stdout, or the error it printed.
+fn codemap(args: &[&str], stdin: Option<&str>, cwd: &Path) -> Result<String> {
+    let mut child = Command::new(codemap_bin())
+        .args(args)
+        .current_dir(cwd)
+        .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("run codemap")?;
+    if let Some(code) = stdin {
+        child.stdin.take().expect("piped stdin").write_all(code.as_bytes())?;
+    }
+    let out = child.wait_with_output()?;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        bail!("{}", format!("{stderr}\n{stdout}").trim());
+    }
+    Ok(stdout)
+}
+
+fn clip(mut s: String) -> String {
+    if s.len() > MAX_TOOL_OUTPUT {
+        let mut cut = MAX_TOOL_OUTPUT;
+        while !s.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        s.truncate(cut);
+        s.push_str("\n… (cut off)");
+    }
+    s
+}
+
+fn first_lines(s: &str, n: usize) -> String {
+    let lines: Vec<&str> = s.lines().collect();
+    let mut out = lines[..lines.len().min(n)].join("\n");
+    if lines.len() > n {
+        out.push_str(&format!("\n… {} more lines", lines.len() - n));
+    }
+    out
+}
+
+/// One line for the UI's log.
+fn describe_call(name: &str, input: &serde_json::Value) -> String {
+    let s = |k: &str| input[k].as_str().unwrap_or("").to_string();
+    match name {
+        "codemap_map" => format!("codemap map {}", input["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default()),
+        "codemap_show" => format!("codemap show {} {}", s("file"), input["symbols"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
+        "codemap_find" => format!("codemap find {}", s("name")),
+        "codemap_replace" => format!("codemap replace {} {}", s("file"), s("symbol")),
+        "codemap_add" => format!("codemap add {} --after {}", s("file"), s("after")),
+        "write_file" => format!("write {}", s("path")),
+        "read_file" => format!("read {}", s("path")),
+        "check_scene" => "check the scene".into(),
+        "view_frame" => match (input["frame"].as_u64(), input["seconds"].as_f64()) {
+            (Some(f), _) => format!("look at frame {f}"),
+            (None, Some(t)) => format!("look at {t:.2} s"),
+            _ => "look at frame 0".into(),
+        },
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_paths_inside_roots() {
+        let root = PathBuf::from("/p");
+        let dir = root.join("scenes");
+        assert_eq!(inside(&dir, &[root.clone()], "a.mjs").unwrap(), dir.join("a.mjs"));
+        assert_eq!(inside(&dir, &[root.clone()], "../lib/x.mjs").unwrap(), root.join("lib").join("x.mjs"));
+        assert!(inside(&dir, &[root.clone()], "../../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn code_files_go_through_codemap() {
+        assert!(is_code(Path::new("a.mjs")));
+        assert!(is_code(Path::new("b.TS")));
+        assert!(!is_code(Path::new("c.json")));
+    }
+
+    #[test]
+    fn tool_schemas_are_valid() {
+        assert_eq!(tools().len(), 9);
+    }
+}

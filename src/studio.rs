@@ -29,18 +29,30 @@ const SKIP_DIRS: [&str; 5] = ["node_modules", "target", "dist", "build", "out"];
 /// Sample rate the waveform peaks are computed at.
 const PEAK_RATE: f64 = 8000.0;
 
+/// Starter scene for "New project".
+const TEMPLATE: &str = include_str!("studio/template.mjs");
+/// JSON files that are never scenes.
+const NOT_SCENES: [&str; 5] = ["package.json", "package-lock.json", "tsconfig.json", "fonts.json", "manifest.json"];
+/// How deep project folders are searched for scenes.
+const PROJECT_DEPTH: usize = 2;
+
 struct Opts {
+    /// The scene opened first.
     scene: PathBuf,
+    /// Folders whose scenes are listed as projects.
+    roots: Vec<PathBuf>,
     port: u16,
     open: bool,
     fonts: PathBuf,
+    /// Build command for the first scene only.
     cmd: Option<String>,
 }
 
 fn parse_opts(args: Vec<String>) -> Result<Opts> {
     let mut it = args.into_iter();
-    let mut scene = None;
-    let mut opts = Opts { scene: PathBuf::new(), port: DEFAULT_PORT, open: true, fonts: crate::default_fonts_dir(), cmd: None };
+    let mut paths = vec![];
+    let mut opts =
+        Opts { scene: PathBuf::new(), roots: vec![], port: DEFAULT_PORT, open: true, fonts: crate::default_fonts_dir(), cmd: None };
     while let Some(a) = it.next() {
         match a.as_str() {
             "--port" => opts.port = it.next().context("--port N")?.parse().context("--port N")?,
@@ -48,16 +60,110 @@ fn parse_opts(args: Vec<String>) -> Result<Opts> {
             "--fonts" => opts.fonts = it.next().context("--fonts DIR")?.into(),
             "--cmd" => opts.cmd = Some(it.next().context("--cmd \"node build.mjs\"")?),
             "-h" | "--help" => {
-                println!("usage: gymia-render studio <scene.json | scene.mjs | scene.ts> [--port N] [--no-open] [--fonts DIR] [--cmd \"node build.mjs\"]");
+                println!("usage: gymia-render studio <scene.json | scene.mjs | scene.ts | folder>... [--port N] [--no-open] [--fonts DIR] [--cmd \"node build.mjs\"]");
+                println!("Every scene in the given folders (and next to the given scenes) is listed as a project.");
                 std::process::exit(0);
             }
-            s if scene.is_none() && !s.starts_with("--") => scene = Some(PathBuf::from(s)),
+            s if !s.starts_with("--") => paths.push(PathBuf::from(s)),
             s => bail!("unknown studio arg {s}"),
         }
     }
-    let scene = scene.context("missing scene path: gymia-render studio <scene.json | scene.mjs>")?;
-    opts.scene = strip_verbatim(std::fs::canonicalize(&scene).with_context(|| format!("scene not found: {}", scene.display()))?);
+    if paths.is_empty() {
+        bail!("missing scene path: gymia-render studio <scene.json | scene.mjs | folder>");
+    }
+    let mut first = None;
+    for p in paths {
+        let p = strip_verbatim(std::fs::canonicalize(&p).with_context(|| format!("not found: {}", p.display()))?);
+        let root = if p.is_dir() { p.clone() } else { p.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from(".")) };
+        if p.is_file() && first.is_none() {
+            first = Some(p);
+        }
+        if !opts.roots.contains(&root) {
+            opts.roots.push(root);
+        }
+    }
+    opts.scene = match first {
+        Some(f) => f,
+        None => find_scenes(&opts.roots).into_iter().next().with_context(|| {
+            format!("no scenes in {}: a scene is a .json spec or a script that reads GYMIA_RENDER_STUDIO", opts.roots[0].display())
+        })?,
+    };
     Ok(opts)
+}
+
+/// Whether `p` looks like a scene: a script that knows the studio's env var, or a spec JSON.
+fn is_scene(p: &Path) -> bool {
+    let name = p.file_name().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let head = |n: usize| -> String {
+        let mut buf = vec![0u8; n];
+        let len = std::fs::File::open(p).and_then(|mut f| f.read(&mut buf)).unwrap_or(0);
+        String::from_utf8_lossy(&buf[..len]).into_owned()
+    };
+    match ext.as_str() {
+        "mjs" | "js" | "ts" | "mts" => std::fs::read_to_string(p).map(|s| s.contains("GYMIA_RENDER_STUDIO")).unwrap_or(false),
+        "json" => {
+            if NOT_SCENES.contains(&name.as_str()) || name.ends_with(".studio.json") {
+                return false;
+            }
+            // A spec a script writes (`title-card.json` next to `title-card.mjs`) is not its own project.
+            let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            if ["mjs", "js", "ts", "mts"].iter().any(|e| p.with_file_name(format!("{stem}.{e}")).is_file()) {
+                return false;
+            }
+            let h = head(64 * 1024);
+            h.trim_start().starts_with('{') && h.contains("\"frames\"")
+        }
+        _ => false,
+    }
+}
+
+/// Scenes under the roots, sorted by path.
+fn find_scenes(roots: &[PathBuf]) -> Vec<PathBuf> {
+    let mut found = vec![];
+    for root in roots {
+        let mut stack = vec![(root.clone(), 0usize)];
+        while let Some((d, depth)) = stack.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if p.is_dir() {
+                    if depth < PROJECT_DEPTH && !SKIP_DIRS.contains(&name.as_str()) {
+                        stack.push((p, depth + 1));
+                    }
+                } else if is_scene(&p) && !found.contains(&p) {
+                    found.push(p);
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The open scene.
+struct Scene {
+    path: PathBuf,
+    dir: PathBuf,
+    out_dir: PathBuf,
+    stem: String,
+    cmd: Option<String>,
+}
+
+impl Scene {
+    fn new(path: PathBuf, cmd: Option<String>) -> Arc<Self> {
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "scene".into());
+        Arc::new(Scene { out_dir: dir.join("out"), dir, stem, path, cmd })
+    }
+
+    fn is_script(&self) -> bool {
+        self.cmd.is_some() || !self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    }
 }
 
 /// The scene as last loaded without errors.
@@ -90,34 +196,40 @@ struct PreviewAudio {
     peaks: Arc<Vec<f32>>,
 }
 
+/// One scene is open at a time: the renderer's asset folder and video caches are global.
 struct Studio {
     opts: Opts,
-    dir: PathBuf,
-    out_dir: PathBuf,
-    stem: String,
+    scene: RwLock<Arc<Scene>>,
+    /// Serialises project switches with reloads.
+    switching: Mutex<()>,
     current: RwLock<Option<Loaded>>,
     error: RwLock<Option<String>>,
     version: AtomicU64,
     job: Mutex<Job>,
     /// Held while building, so concurrent requests wait for one build.
     audio: Mutex<Option<PreviewAudio>>,
+    #[cfg(feature = "ai")]
+    ai: Arc<ai::Agent>,
 }
+
+#[cfg(feature = "ai")]
+mod ai;
 
 pub fn run(args: Vec<String>) -> Result<()> {
     let opts = parse_opts(args)?;
     crate::text::load(&opts.fonts)?;
-    let dir = opts.scene.parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-    let stem = opts.scene.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "scene".into());
+    let scene = Scene::new(opts.scene.clone(), opts.cmd.clone());
     let studio = Arc::new(Studio {
-        out_dir: dir.join("out"),
-        dir,
-        stem,
         opts,
+        scene: RwLock::new(scene),
+        switching: Mutex::new(()),
         current: RwLock::new(None),
         error: RwLock::new(None),
         version: AtomicU64::new(0),
         job: Mutex::new(Job::default()),
         audio: Mutex::new(None),
+        #[cfg(feature = "ai")]
+        ai: Arc::new(ai::Agent::default()),
     });
     studio.reload();
 
@@ -132,7 +244,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
     std::thread::spawn(move || watcher.watch());
 
     let server = Arc::new(server);
-    let workers: Vec<_> = (0..4)
+    let workers: Vec<_> = (0..6)
         .map(|_| {
             let (server, studio) = (server.clone(), studio.clone());
             std::thread::spawn(move || {
@@ -220,17 +332,57 @@ fn query_num<T: std::str::FromStr>(q: &[(String, String)], key: &str) -> Option<
     q.iter().find(|(k, _)| k == key).and_then(|(_, v)| v.parse().ok())
 }
 
+fn query_str(q: &[(String, String)], key: &str) -> Option<String> {
+    q.iter().find(|(k, _)| k == key).map(|(_, v)| percent_decode(v))
+}
+
+/// Decode `%XX` escapes and `+` in a query value.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' if i + 2 < b.len() => match std::str::from_utf8(&b[i + 1..i + 3]).ok().and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                Some(v) => {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+                None => out.push(b'%'),
+            },
+            b'+' => out.push(b' '),
+            c => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[derive(serde::Deserialize)]
+struct NewProject {
+    name: String,
+}
+
+const MAX_BODY: u64 = 1 << 20;
+
+fn body_json<T: serde::de::DeserializeOwned>(req: &mut Request) -> Result<T> {
+    let mut body = vec![];
+    req.as_reader().take(MAX_BODY).read_to_end(&mut body).context("read the request body")?;
+    serde_json::from_slice(&body).map_err(|e| anyhow!("invalid request JSON: {e}"))
+}
+
 impl Studio {
-    fn is_script(&self) -> bool {
-        self.opts.cmd.is_some() || !self.opts.scene.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))
+    fn scene(&self) -> Arc<Scene> {
+        self.scene.read().unwrap().clone()
     }
 
     /// Spec JSON bytes: the file itself, or what the scene script prints.
-    fn build(&self) -> Result<Vec<u8>> {
-        if !self.is_script() {
-            return std::fs::read(&self.opts.scene).with_context(|| format!("read {}", self.opts.scene.display()));
+    fn build(&self, sc: &Scene) -> Result<Vec<u8>> {
+        if !sc.is_script() {
+            return std::fs::read(&sc.path).with_context(|| format!("read {}", sc.path.display()));
         }
-        let mut cmd = match &self.opts.cmd {
+        let mut cmd = match &sc.cmd {
             Some(c) if cfg!(windows) => {
                 let mut x = Command::new("cmd");
                 x.args(["/C", c]);
@@ -243,16 +395,16 @@ impl Studio {
             }
             None => {
                 let mut x = Command::new("node");
-                let ext = self.opts.scene.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+                let ext = sc.path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                 if ext == "ts" || ext == "mts" {
                     x.args(["--experimental-strip-types", "--no-warnings"]);
                 }
-                x.arg(&self.opts.scene);
+                x.arg(&sc.path);
                 x
             }
         };
         let out = cmd
-            .current_dir(&self.dir)
+            .current_dir(&sc.dir)
             .env("GYMIA_RENDER_STUDIO", "1")
             .env("NO_COLOR", "1")
             .env("FORCE_COLOR", "0")
@@ -266,7 +418,7 @@ impl Studio {
         if stdout.first() == Some(&b'{') {
             return Ok(stdout.to_vec());
         }
-        let sibling = self.dir.join(format!("{}.json", self.stem));
+        let sibling = sc.dir.join(format!("{}.json", sc.stem));
         if sibling.is_file() {
             return std::fs::read(&sibling).with_context(|| format!("read {}", sibling.display()));
         }
@@ -274,9 +426,11 @@ impl Studio {
     }
 
     fn reload(&self) {
+        let _switch = self.switching.lock().unwrap();
+        let sc = self.scene();
         let t = Instant::now();
         let loaded = (|| -> Result<(Spec, Vec<u8>)> {
-            let raw = self.build()?;
+            let raw = self.build(&sc)?;
             let spec: Spec = serde_json::from_slice(&raw).map_err(|e| anyhow!("invalid spec JSON: {e}"))?;
             if spec.frames.is_empty() {
                 bail!("the spec has no frames");
@@ -287,7 +441,7 @@ impl Studio {
             Ok(x) => x,
             Err(e) => return self.fail(e),
         };
-        let assets = spec.assets_dir.as_ref().map(|a| self.dir.join(a)).unwrap_or_else(|| self.dir.clone());
+        let assets = spec.assets_dir.as_ref().map(|a| sc.dir.join(a)).unwrap_or_else(|| sc.dir.clone());
         raster::set_assets_dir(assets.clone());
         raster::clear_caches();
         if let Err(e) = video::plan(&spec) {
@@ -304,15 +458,101 @@ impl Studio {
         let msg = format!("{e:#}");
         eprintln!("scene error: {msg}");
         *self.error.write().unwrap() = Some(msg);
+        // Bump the version so open pages notice the error.
+        self.version.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Open another scene: drop the loaded one and load the new one.
+    fn open(&self, path: PathBuf) -> Result<()> {
+        if !self.projects().contains(&path) {
+            bail!("not a project: {}", path.display());
+        }
+        {
+            let _switch = self.switching.lock().unwrap();
+            if self.scene().path == path {
+                return Ok(());
+            }
+            let cmd = (path == self.opts.scene).then(|| self.opts.cmd.clone()).flatten();
+            *self.scene.write().unwrap() = Scene::new(path, cmd);
+            *self.current.write().unwrap() = None;
+            *self.error.write().unwrap() = None;
+            *self.audio.lock().unwrap() = None;
+        }
+        self.reload();
+        Ok(())
+    }
+
+    /// Every scene the studio can open (the open one included).
+    fn projects(&self) -> Vec<PathBuf> {
+        let mut all = find_scenes(&self.opts.roots);
+        let open = self.scene().path.clone();
+        if !all.contains(&open) {
+            all.insert(0, open);
+        }
+        all
+    }
+
+    /// Short id for URLs: the path below its root, with `/`.
+    fn project_id(&self, p: &Path) -> String {
+        let rel = self.opts.roots.iter().find_map(|r| p.strip_prefix(r).ok()).unwrap_or(p);
+        let id = rel.to_string_lossy().replace('\\', "/");
+        let multi = self.opts.roots.len() > 1;
+        match self.opts.roots.iter().position(|r| p.starts_with(r)) {
+            Some(i) if multi && i > 0 => format!("{i}:{id}"),
+            _ => id,
+        }
+    }
+
+    fn project_by_id(&self, id: &str) -> Option<PathBuf> {
+        self.projects().into_iter().find(|p| self.project_id(p) == id)
+    }
+
+    fn projects_json(&self) -> serde_json::Value {
+        let open = self.scene().path.clone();
+        let list: Vec<serde_json::Value> = self
+            .projects()
+            .iter()
+            .map(|p| {
+                let rel = self.project_id(p);
+                let name = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                let modified = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs());
+                serde_json::json!({ "id": rel, "name": name, "path": p.display().to_string(), "open": *p == open, "modified": modified })
+            })
+            .collect();
+        serde_json::json!({ "projects": list, "root": self.opts.roots[0].display().to_string() })
+    }
+
+    /// Create `<name>.mjs` from the starter template in the first root and open it.
+    fn new_project(&self, name: &str) -> Result<String> {
+        let slug: String = name
+            .trim()
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+            .collect::<String>()
+            .split('-')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        if slug.is_empty() {
+            bail!("give the project a name");
+        }
+        let path = self.opts.roots[0].join(format!("{slug}.mjs"));
+        if path.exists() {
+            bail!("{} already exists", path.display());
+        }
+        std::fs::write(&path, TEMPLATE.replace("__TITLE__", name.trim())).with_context(|| format!("write {}", path.display()))?;
+        self.open(path.clone())?;
+        Ok(self.project_id(&path))
     }
 
     /// Paths whose changes trigger a reload.
-    fn watched(&self) -> Vec<PathBuf> {
-        if !self.is_script() {
-            return vec![self.opts.scene.clone()];
+    fn watched(&self, sc: &Scene) -> Vec<PathBuf> {
+        if !sc.is_script() {
+            return vec![sc.path.clone()];
         }
         let mut files = vec![];
-        let mut stack = vec![(self.dir.clone(), 0usize)];
+        let mut stack = vec![(sc.dir.clone(), 0usize)];
         while let Some((d, depth)) = stack.pop() {
             let Ok(rd) = std::fs::read_dir(&d) else { continue };
             for e in rd.flatten() {
@@ -322,7 +562,7 @@ impl Studio {
                     continue;
                 }
                 if p.is_dir() {
-                    if depth < WATCH_DEPTH && !SKIP_DIRS.contains(&name.as_str()) && p != self.out_dir {
+                    if depth < WATCH_DEPTH && !SKIP_DIRS.contains(&name.as_str()) && p != sc.out_dir {
                         stack.push((p, depth + 1));
                     }
                 } else {
@@ -333,9 +573,10 @@ impl Studio {
         files
     }
 
-    fn fingerprint(&self) -> u64 {
+    fn fingerprint(&self, sc: &Scene) -> u64 {
         let mut h = DefaultHasher::new();
-        for p in self.watched() {
+        sc.path.hash(&mut h);
+        for p in self.watched(sc) {
             if let Ok(m) = std::fs::metadata(&p) {
                 p.hash(&mut h);
                 m.len().hash(&mut h);
@@ -346,20 +587,26 @@ impl Studio {
     }
 
     fn watch(&self) {
-        let mut last = self.fingerprint();
+        let mut path = self.scene().path.clone();
+        let mut last = self.fingerprint(&self.scene());
         loop {
             std::thread::sleep(WATCH_INTERVAL);
-            let fp = self.fingerprint();
-            if fp != last {
+            let sc = self.scene();
+            let fp = self.fingerprint(&sc);
+            if sc.path != path {
+                // Switching projects loads the new scene itself.
+                path = sc.path.clone();
+                last = fp;
+            } else if fp != last {
                 // Let editors finish writing before reading.
                 std::thread::sleep(Duration::from_millis(80));
-                last = self.fingerprint();
+                last = self.fingerprint(&sc);
                 self.reload();
             }
         }
     }
 
-    fn handle(self: &Arc<Self>, req: Request) {
+    fn handle(self: &Arc<Self>, mut req: Request) {
         let url = req.url().to_string();
         let path = url.split('?').next().unwrap_or("/").to_string();
         let q = query(&url);
@@ -374,6 +621,31 @@ impl Studio {
                 self.reload();
                 Ok(json(self.meta()))
             }
+            (Method::Get, "/api/projects") => Ok(json(self.projects_json())),
+            (Method::Post, "/api/projects") => body_json::<NewProject>(&mut req)
+                .and_then(|b| self.new_project(&b.name))
+                .map(|id| json(serde_json::json!({ "id": id }))),
+            (Method::Post, "/api/open") => {
+                let id = query_str(&q, "p").unwrap_or_default();
+                self.project_by_id(&id)
+                    .with_context(|| format!("no project {id}"))
+                    .and_then(|p| self.open(p))
+                    .map(|_| json(self.meta()))
+            }
+            #[cfg(feature = "ai")]
+            (Method::Get, "/api/ai") => Ok(json(self.ai.status(query_num(&q, "since").unwrap_or(0)))),
+            #[cfg(feature = "ai")]
+            (Method::Post, "/api/ai") => body_json::<ai::PromptRequest>(&mut req).and_then(|b| {
+                let host: Arc<dyn ai::Host> = self.clone();
+                self.ai.start(host, b).map(|_| json(self.ai.status(0)))
+            }),
+            #[cfg(feature = "ai")]
+            (Method::Post, "/api/ai/stop") => {
+                self.ai.stop();
+                Ok(json(self.ai.status(0)))
+            }
+            #[cfg(feature = "ai")]
+            (Method::Post, "/api/ai/reset") => self.ai.reset().map(|_| json(self.ai.status(0))),
             (Method::Get, "/api/output") => {
                 let path = self.job.lock().unwrap().out.clone();
                 return serve_file(req, path, "video/mp4");
@@ -399,15 +671,20 @@ impl Studio {
     }
 
     fn meta(&self) -> serde_json::Value {
+        let sc = self.scene();
         let cur = self.current.read().unwrap();
         let error = self.error.read().unwrap().clone();
-        let scene = self.opts.scene.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let scene = sc.path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let project = self.project_id(&sc.path);
+        let ai = cfg!(feature = "ai");
         match cur.as_ref() {
             Some(l) => serde_json::json!({
-                "version": l.version,
+                "version": self.version.load(Ordering::SeqCst).max(l.version),
+                "project": project,
+                "ai": ai,
                 "scene": scene,
-                "path": self.opts.scene.display().to_string(),
-                "kind": if self.is_script() { "script" } else { "json" },
+                "path": sc.path.display().to_string(),
+                "kind": if sc.is_script() { "script" } else { "json" },
                 "width": l.spec.width,
                 "height": l.spec.height,
                 "fps": l.spec.fps,
@@ -417,7 +694,7 @@ impl Studio {
                 "loadMs": l.load_ms,
                 "error": error,
             }),
-            None => serde_json::json!({ "version": 0, "scene": scene, "path": self.opts.scene.display().to_string(), "error": error }),
+            None => serde_json::json!({ "version": self.version.load(Ordering::SeqCst), "project": project, "ai": ai, "scene": scene, "path": sc.path.display().to_string(), "error": error }),
         }
     }
 
@@ -440,18 +717,7 @@ impl Studio {
         let f: usize = query_num(q, "f").unwrap_or(0);
         let t = Instant::now();
         let pm = self.render_pixmap(&spec, f)?;
-        let (w, h) = (pm.width(), pm.height());
-        let target_h: u32 = query_num(q, "h").unwrap_or(h).clamp(16, h);
-        let (tw, th, rgba) = if target_h < h {
-            let tw = ((w as u64 * target_h as u64) / h as u64).max(1) as u32;
-            (tw, target_h, downscale(pm.data(), w, h, tw, target_h)?)
-        } else {
-            (w, h, pm.take())
-        };
-        // Pixels are premultiplied, so dropping alpha composites over black.
-        let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let mut jpeg = Vec::with_capacity(rgb.len() / 8);
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 86).encode(&rgb, tw, th, image::ExtendedColorType::Rgb8)?;
+        let jpeg = jpeg(pm, query_num(q, "h"))?;
         let ms = t.elapsed().as_secs_f64() * 1000.0;
         Ok(Response::from_data(jpeg)
             .with_header(header("Content-Type", "image/jpeg"))
@@ -465,7 +731,7 @@ impl Studio {
         let (spec, _) = self.snapshot()?;
         let f: usize = query_num::<usize>(q, "f").unwrap_or(0).min(spec.frames.len() - 1);
         let png = self.render_pixmap(&spec, f)?.encode_png().context("encode png")?;
-        let name = format!("{}-f{f:05}.png", self.stem);
+        let name = format!("{}-f{f:05}.png", self.scene().stem);
         Ok(Response::from_data(png)
             .with_header(header("Content-Type", "image/png"))
             .with_header(header("Content-Disposition", &format!("attachment; filename=\"{name}\""))))
@@ -495,10 +761,11 @@ impl Studio {
             let l = cur.as_ref().ok_or_else(|| anyhow!("the scene has not loaded yet"))?;
             (l.raw.clone(), l.assets.clone(), l.version, l.spec.frames.len())
         };
-        std::fs::create_dir_all(&self.out_dir).with_context(|| format!("create {}", self.out_dir.display()))?;
-        let spec_path = self.out_dir.join(format!("{}.studio.json", self.stem));
+        let sc = self.scene();
+        std::fs::create_dir_all(&sc.out_dir).with_context(|| format!("create {}", sc.out_dir.display()))?;
+        let spec_path = sc.out_dir.join(format!("{}.studio.json", sc.stem));
         std::fs::write(&spec_path, raw.as_slice()).with_context(|| format!("write {}", spec_path.display()))?;
-        let out = self.out_dir.join(format!("{}.mp4", self.stem));
+        let out = sc.out_dir.join(format!("{}.mp4", sc.stem));
         let exe = std::env::current_exe().context("locate gymia-render executable")?;
         let mut child = Command::new(exe)
             .arg(&spec_path)
@@ -509,7 +776,7 @@ impl Studio {
             .arg(&self.opts.fonts)
             .arg("--assets-dir")
             .arg(&assets)
-            .current_dir(&self.dir)
+            .current_dir(&sc.dir)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -562,8 +829,9 @@ impl Studio {
         if let Some(a) = cache.as_ref().filter(|a| a.version == version) {
             return Ok(Some(a.clone()));
         }
-        std::fs::create_dir_all(&self.out_dir).with_context(|| format!("create {}", self.out_dir.display()))?;
-        let path = self.out_dir.join(format!("{}.preview.m4a", self.stem));
+        let sc = self.scene();
+        std::fs::create_dir_all(&sc.out_dir).with_context(|| format!("create {}", sc.out_dir.display()))?;
+        let path = sc.out_dir.join(format!("{}.preview.m4a", sc.stem));
         let n = spec.frames.len();
         let dur = n as f64 / spec.fps;
         let tracks: Vec<&crate::spec::AudioTrack> = spec.audio.iter().collect();
@@ -586,6 +854,59 @@ impl Studio {
         *cache = Some(a.clone());
         Ok(Some(a))
     }
+}
+
+#[cfg(feature = "ai")]
+impl ai::Host for Studio {
+    fn scene_path(&self) -> PathBuf {
+        self.scene().path.clone()
+    }
+
+    fn roots(&self) -> Vec<PathBuf> {
+        let mut r = self.opts.roots.clone();
+        let dir = self.scene().dir.clone();
+        if !r.iter().any(|x| dir.starts_with(x)) {
+            r.push(dir);
+        }
+        r
+    }
+
+    fn check(&self) -> Result<String> {
+        self.reload();
+        if let Some(e) = self.error.read().unwrap().clone() {
+            bail!("the scene does not load:\n{e}");
+        }
+        let m = self.meta();
+        Ok(format!("loaded: {}x{}, {} fps, {} frames ({:.2} s), {} audio tracks", m["width"], m["height"], m["fps"], m["frames"],
+            m["frames"].as_f64().unwrap_or(0.0) / m["fps"].as_f64().unwrap_or(30.0), m["audioTracks"]))
+    }
+
+    fn frame_jpeg(&self, frame: usize, h: u32) -> Result<Vec<u8>> {
+        let (spec, _) = self.snapshot()?;
+        let pm = self.render_pixmap(&spec, frame)?;
+        jpeg(pm, Some(h))
+    }
+
+    fn meta(&self) -> serde_json::Value {
+        Studio::meta(self)
+    }
+}
+
+/// Encode a frame as JPEG, downscaled to height `h` when given and smaller.
+fn jpeg(pm: resvg::tiny_skia::Pixmap, h: Option<u32>) -> Result<Vec<u8>> {
+    let (w, ph) = (pm.width(), pm.height());
+    let target_h = h.unwrap_or(ph).clamp(16, ph);
+    let (tw, th, rgba) = if target_h < ph {
+        let tw = ((w as u64 * target_h as u64) / ph as u64).max(1) as u32;
+        (tw, target_h, downscale(pm.data(), w, ph, tw, target_h)?)
+    } else {
+        (w, ph, pm.take())
+    };
+    // Pixels are premultiplied, so dropping alpha composites over black.
+    let rgb: Vec<u8> = rgba.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let mut out = Vec::with_capacity(rgb.len() / 8);
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 86).encode(&rgb, tw, th, image::ExtendedColorType::Rgb8)?;
+    Ok(out)
 }
 
 /// Peak level per video frame of an audio file (mono mixdown at `PEAK_RATE`), scaled so the loudest frame is 1.

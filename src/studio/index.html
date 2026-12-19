@@ -26,8 +26,8 @@
   body {
     background: var(--bg); color: var(--text);
     font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    display: grid; grid-template-rows: 48px 1fr auto; grid-template-columns: 1fr 320px;
-    grid-template-areas: "top top" "stage side" "transport side";
+    display: grid; grid-template-rows: 48px 1fr auto; grid-template-columns: 220px 1fr 340px;
+    grid-template-areas: "top top top" "projects stage side" "projects transport side";
     overflow: hidden;
   }
   button { font: inherit; color: inherit; }
@@ -102,6 +102,45 @@
     height: 32px; padding: 0 8px; font: inherit; cursor: pointer;
   }
 
+  /* projects */
+  nav.projects { grid-area: projects; border-right: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 16px 10px; display: flex; flex-direction: column; gap: 2px; }
+  nav.projects h2 { margin: 0 6px 10px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
+  .project { display: block; padding: 7px 8px; border-radius: 8px; color: var(--muted); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: background-color .12s, color .12s; }
+  .project:hover { background: var(--panel-2); color: var(--text); }
+  .project.open { background: #8b6cff1f; color: var(--text); }
+  .project small { display: block; color: var(--faint); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+  .tertiary { border: 0; background: transparent; color: var(--accent-2); cursor: pointer; padding: 7px 8px; text-align: left; border-radius: 8px; font: inherit; }
+  .tertiary:hover { background: var(--panel-2); }
+  .tertiary:disabled { color: var(--faint); cursor: default; background: transparent; }
+  .new-form { display: none; padding: 4px; gap: 6px; flex-direction: column; }
+  .new-form.on { display: flex; }
+  .field { width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; }
+  .field:focus { outline: none; border-color: var(--accent); }
+
+  /* AI */
+  .ai-log { display: flex; flex-direction: column; gap: 8px; max-height: 42vh; overflow: auto; margin-bottom: 10px; }
+  .ai-log:empty { display: none; }
+  .msg { padding: 8px 10px; border-radius: 9px; white-space: pre-wrap; word-break: break-word; }
+  .msg.user { background: #8b6cff26; align-self: flex-end; max-width: 92%; }
+  .msg.assistant { background: var(--panel-2); }
+  .msg.done { color: var(--muted); padding: 0 2px; }
+  .msg.error { background: #2a1218; color: #ffd6da; font: 12px/1.5 var(--mono); }
+  .step { font: 11.5px/1.45 var(--mono); color: var(--muted); padding: 0 2px; white-space: pre-wrap; word-break: break-word; }
+  .step b { color: var(--accent-2); font-weight: 500; }
+  .step.result { color: var(--faint); padding-left: 14px; }
+  .composer { position: relative; }
+  .composer textarea { resize: none; min-height: 76px; max-height: 220px; padding-right: 46px; display: block; line-height: 1.45; }
+  .send { position: absolute; right: 8px; bottom: 8px; width: 32px; height: 32px; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--accent-2); display: grid; place-items: center; cursor: pointer; transition: background-color .12s, transform .12s; }
+  .send:hover { background: var(--panel-2); }
+  .send:active { transform: scale(0.96); }
+  .send:disabled { color: var(--faint); cursor: default; }
+  .send svg { width: 16px; height: 16px; fill: currentColor; }
+  .ai-row { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+  .ai-row .note { margin: 0 0 0 4px; flex: 1; }
+  .ai-row .tertiary { padding: 4px 8px; font-size: 12px; }
+  .working { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); margin-right: 6px; animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+
   /* side panel */
   aside { grid-area: side; border-left: 1px solid var(--line); background: var(--panel); overflow: auto; padding: 16px; display: flex; flex-direction: column; gap: 18px; }
   section h2 { margin: 0 0 10px; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--faint); font-weight: 600; }
@@ -134,7 +173,9 @@
   kbd { justify-self: start; font: 11px var(--mono); padding: 1px 6px; border-radius: 5px; background: var(--panel-2); border: 1px solid var(--line); color: var(--text); white-space: nowrap; }
 
   @media (max-width: 900px) {
-    body { grid-template-columns: 1fr; grid-template-rows: 48px 1fr auto auto; grid-template-areas: "top" "stage" "transport" "side"; overflow: auto; }
+    body { grid-template-columns: 1fr; grid-template-rows: 48px auto 1fr auto auto; grid-template-areas: "top" "projects" "stage" "transport" "side"; overflow: auto; }
+    nav.projects { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--line); padding: 8px; }
+    nav.projects h2 { display: none; }
     main { min-height: 70vh; }
     aside { border-left: 0; border-top: 1px solid var(--line); }
     .chips { display: none; }
@@ -149,6 +190,16 @@
   <div class="chips" id="chips"></div>
   <div class="status" id="status"><span class="dot"></span><span id="statusText">Connecting</span></div>
 </header>
+
+<nav class="projects" id="projectsNav" aria-label="Projects">
+  <h2>Projects</h2>
+  <div id="projectList"></div>
+  <button class="tertiary" id="newBtn">+ New project</button>
+  <form class="new-form" id="newForm">
+    <input class="field" id="newName" placeholder="Project name" maxlength="60" autocomplete="off">
+    <div class="note err" id="newErr" hidden></div>
+  </form>
+</nav>
 
 <main id="stage">
   <div class="frame-wrap" id="frameWrap" hidden>
@@ -209,6 +260,22 @@
 </div>
 
 <aside>
+  <section id="aiSection" hidden>
+    <h2>Ask AI</h2>
+    <div class="ai-log" id="aiLog" aria-live="polite"></div>
+    <form class="composer" id="aiForm">
+      <textarea class="field" id="aiPrompt" rows="3" placeholder="Describe a change, e.g. “Make the title bounce in and add a third chip”"></textarea>
+      <button class="send" id="aiSend" type="submit" title="Send (Enter)" aria-label="Send">
+        <svg viewBox="0 0 24 24"><path d="M3 20.5 21 12 3 3.5v6.6L15 12 3 13.9z"/></svg>
+      </button>
+    </form>
+    <div class="ai-row">
+      <div class="note" id="aiNote">Enter to send, Shift+Enter for a new line.</div>
+      <button class="tertiary" id="aiStop" hidden>Stop</button>
+      <button class="tertiary" id="aiReset" hidden>New chat</button>
+    </div>
+  </section>
+
   <section>
     <h2>Export</h2>
     <button class="primary" id="renderBtn" disabled>Render MP4</button>
@@ -255,6 +322,7 @@ const state = {
   quality: 0.5, blobs: new Map(), inflight: new Map(), lastDrawn: -1, drawSeq: 0,
   clock: null, renderMs: [], shownFps: 0, job: null,
   audioVersion: 0, peaks: null, muted: false, audioOk: false,
+  project: null, projects: [], ai: { since: 0, running: false, timer: 0 },
 };
 const audio = new Audio();
 audio.preload = "auto";
@@ -391,7 +459,10 @@ function setStatus(kind, text) {
 }
 
 function applyMeta(m) {
+  if (!m.frames) return;
   const first = !state.meta;
+  if (state.project !== null && m.project !== state.project) { state.frame = 0; state.audioVersion = 0; }
+  setProject(m.project);
   const dimsChanged = !state.meta || state.meta.width !== m.width || state.meta.height !== m.height;
   state.meta = m;
   state.version = m.version;
@@ -513,7 +584,7 @@ function toggleMute() {
 /* ---------- playback ---------- */
 function seek(f) {
   state.frame = Math.max(0, Math.min(lastFrame(), Math.round(f)));
-  if (!state.playing) history.replaceState(null, "", `#f=${state.frame}`);
+  if (!state.playing) history.replaceState(null, "", `${projectUrl(state.project)}#f=${state.frame}`);
   if (state.playing) {
     state.clock = { t0: performance.now(), f0: state.frame };
     syncAudio(true);
@@ -538,7 +609,7 @@ function pause() {
   audio.pause();
   setPlayIcon();
   updateTransport();
-  history.replaceState(null, "", `#f=${state.frame}`);
+  history.replaceState(null, "", `${projectUrl(state.project)}#f=${state.frame}`);
 }
 
 function tick(now) {
@@ -626,7 +697,7 @@ function toggleSafe() {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.target.closest("input, select, textarea, video")) return;
+  if (e.target.closest("input, select, textarea, video, form")) return;
   const sec = Math.round(fps());
   switch (e.key) {
     case " ": e.preventDefault(); state.playing ? pause() : play(); break;
@@ -708,11 +779,179 @@ function updateRenderUi() {
   }
 }
 
+/* ---------- projects ---------- */
+const projectUrl = (id) => (id ? `/?p=${encodeURIComponent(id)}` : "/");
+
+function setProject(id) {
+  if (state.project === id) return;
+  const previous = state.project;
+  state.project = id;
+  const url = new URL(location.href);
+  if (url.searchParams.get("p") !== id) history.replaceState(null, "", `${projectUrl(id)}${location.hash}`);
+  renderProjects();
+  if (previous !== null) aiSwitched();
+}
+
+async function loadProjects() {
+  try {
+    const r = await fetch("/api/projects");
+    state.projects = (await r.json()).projects;
+    renderProjects();
+  } catch { /* studio stopped */ }
+}
+
+function renderProjects() {
+  $("projectList").innerHTML = state.projects.map((p) => {
+    const dir = p.id.includes("/") ? p.id.slice(0, p.id.lastIndexOf("/")) : "";
+    return `<a class="project${p.id === state.project ? " open" : ""}" href="${projectUrl(p.id)}" data-id="${escapeHtml(p.id)}" title="${escapeHtml(p.path)}"${p.id === state.project ? ' aria-current="page"' : ""}>${escapeHtml(p.name)}${dir ? `<small>${escapeHtml(dir)}</small>` : ""}</a>`;
+  }).join("");
+}
+
+async function openProject(id, push) {
+  if (id === state.project) return;
+  if (state.playing) pause();
+  setStatus("busy", "Opening…");
+  try {
+    const r = await fetch(`/api/open?p=${encodeURIComponent(id)}`, { method: "POST" });
+    const m = await r.json();
+    if (!r.ok) throw new Error(m.error || `HTTP ${r.status}`);
+    if (push) history.pushState(null, "", projectUrl(id));
+    state.frame = 0;
+    state.version = -1;
+    if (m.frames) applyMeta(m); else { setProject(m.project); state.meta = null; $("frameWrap").hidden = true; $("empty").hidden = false; }
+    showError(m.error);
+  } catch (e) {
+    setStatus("error", "Error");
+    showError(e.message);
+  }
+}
+
+$("projectList").addEventListener("click", (e) => {
+  const a = e.target.closest("a.project");
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+  e.preventDefault();
+  openProject(a.dataset.id, true);
+});
+window.addEventListener("popstate", () => {
+  const id = new URL(location.href).searchParams.get("p");
+  if (id && id !== state.project) openProject(id, false);
+});
+$("newBtn").onclick = () => {
+  $("newForm").classList.add("on");
+  $("newBtn").hidden = true;
+  $("newName").focus();
+};
+$("newName").addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { $("newForm").classList.remove("on"); $("newBtn").hidden = false; $("newErr").hidden = true; }
+});
+$("newForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("newName").value.trim();
+  if (!name) return;
+  try {
+    const r = await fetch("/api/projects", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    $("newName").value = "";
+    $("newForm").classList.remove("on");
+    $("newBtn").hidden = false;
+    $("newErr").hidden = true;
+    await loadProjects();
+    history.pushState(null, "", projectUrl(j.id));
+    state.frame = 0;
+    const m = await (await fetch("/api/meta")).json();
+    state.version = -1;
+    applyMeta(m);
+    showError(m.error);
+    $("aiPrompt").focus();
+  } catch (err) {
+    $("newErr").hidden = false;
+    $("newErr").textContent = err.message;
+  }
+};
+
+/* ---------- AI ---------- */
+function addAiEntry(en) {
+  const log = $("aiLog");
+  const div = document.createElement("div");
+  if (en.kind === "tool") { div.className = "step"; div.innerHTML = `<b>›</b> ${escapeHtml(en.text)}`; }
+  else if (en.kind === "result") { div.className = "step result"; div.textContent = en.text; }
+  else { div.className = `msg ${en.kind}`; div.textContent = en.text; }
+  if (en.kind === "done" && !en.text) return;
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+}
+
+function aiUi() {
+  const running = state.ai.running;
+  $("aiSend").disabled = running;
+  $("aiStop").hidden = !running;
+  $("aiReset").hidden = running || !$("aiLog").childElementCount;
+  const note = $("aiNote");
+  note.className = "note";
+  note.innerHTML = running ? '<span class="working"></span>Working on the scene…' : "Enter to send, Shift+Enter for a new line.";
+}
+
+async function pollAi() {
+  clearTimeout(state.ai.timer);
+  try {
+    const r = await fetch(`/api/ai?since=${state.ai.since}`);
+    if (!r.ok) return;
+    const j = await r.json();
+    if (j.total < state.ai.since) { $("aiLog").innerHTML = ""; state.ai.since = 0; return pollAi(); }
+    j.entries.forEach(addAiEntry);
+    state.ai.since = j.total;
+    state.ai.running = j.running;
+    aiUi();
+  } catch { /* studio stopped */ }
+  if (state.ai.running) state.ai.timer = setTimeout(pollAi, 600);
+}
+
+/** The conversation belongs to one scene: start fresh when the project changes. */
+async function aiSwitched() {
+  if (!state.meta || !state.meta.ai) return;
+  if (state.ai.running) return;
+  await fetch("/api/ai/reset", { method: "POST" }).catch(() => {});
+  $("aiLog").innerHTML = "";
+  state.ai.since = 0;
+  aiUi();
+}
+
+$("aiForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const prompt = $("aiPrompt").value.trim();
+  if (!prompt || state.ai.running) return;
+  $("aiSend").disabled = true;
+  try {
+    const r = await fetch("/api/ai", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt, frame: state.frame }) });
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    $("aiPrompt").value = "";
+    state.ai.running = true;
+    aiUi();
+    pollAi();
+  } catch (err) {
+    $("aiSend").disabled = false;
+    $("aiNote").className = "note err";
+    $("aiNote").textContent = err.message;
+  }
+};
+$("aiPrompt").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("aiForm").requestSubmit(); }
+});
+$("aiStop").onclick = async () => { await fetch("/api/ai/stop", { method: "POST" }).catch(() => {}); $("aiNote").textContent = "Stopping after this step…"; };
+$("aiReset").onclick = async () => {
+  const r = await fetch("/api/ai/reset", { method: "POST" });
+  if (r.ok) { $("aiLog").innerHTML = ""; state.ai.since = 0; aiUi(); }
+};
+
 /* ---------- live reload ---------- */
 async function poll() {
   try {
     const r = await fetch("/api/meta");
     const m = await r.json();
+    if (m.project !== state.project && state.project !== null) { state.version = -1; loadProjects(); }
+    $("aiSection").hidden = !m.ai;
     if (m.version && m.version !== state.version) applyMeta(m);
     else if (state.meta) state.meta.error = m.error;
     showError(m.error);
@@ -731,10 +970,19 @@ async function poll() {
   } catch { /* ignore */ }
   setPlayIcon();
   $("muteIcon").innerHTML = SPEAKER;
-  // Deep link: #f=120 opens at frame 120.
+  // Deep link: #f=120 opens at frame 120; ?p=<project> opens that project.
   const linked = /(?:^#|&)f=(\d+)/.exec(location.hash);
   if (linked) state.frame = parseInt(linked[1], 10);
+  await loadProjects();
+  const wanted = new URL(location.href).searchParams.get("p");
+  if (wanted) {
+    const m = await (await fetch("/api/meta")).json();
+    if (m.project !== wanted && state.projects.some((p) => p.id === wanted)) {
+      await fetch(`/api/open?p=${encodeURIComponent(wanted)}`, { method: "POST" }).catch(() => {});
+    }
+  }
   await poll();
+  pollAi();
   showLive();
   updateRenderUi();
 })();

@@ -68,6 +68,17 @@ gymia-render studio examples/title-card.mjs
   Shorts keep clear of their buttons and captions (approximate).
 - **Export.** Render the MP4 with one click, watch it in the side panel, or save
   the current frame as a full-resolution PNG.
+- **Projects.** Every scene in the scene's folder (or in the folders you pass, as
+  in `gymia-render studio scenes/`) is listed on the left. Each one has its own
+  URL (`/?p=intro.mjs#f=120`), so links, back and forward work. "New project"
+  starts a scene from a template.
+- **Ask AI.** Describe a change and Claude edits the scene, checks it loads and
+  looks at the frames it changed. It reads and edits code only through
+  [codemap](https://github.com/gymia-fit/codemap) (a map of signatures, then one
+  declaration at a time), so it never reads whole files. Needs `codemap` on PATH
+  (`cargo install --git https://github.com/gymia-fit/codemap`) and Anthropic
+  credentials (`ant auth login`, or `ANTHROPIC_API_KEY`); API usage is billed to
+  your Anthropic account. Build without it: `--no-default-features`.
 
 The scene can be a spec JSON file or a script. Scripts (`.mjs`, `.js`, or `.ts` on
 Node 22.6+) run again on every save, with `GYMIA_RENDER_STUDIO=1` set, and print
