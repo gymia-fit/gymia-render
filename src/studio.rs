@@ -230,6 +230,7 @@ struct Studio {
 mod ai;
 mod assets;
 mod settings;
+mod usage;
 
 pub fn run(args: Vec<String>) -> Result<()> {
     let opts = parse_opts(args)?;
@@ -760,6 +761,8 @@ impl Studio {
             }
             #[cfg(feature = "ai")]
             (Method::Post, "/api/ai/reset") => self.ai.reset().map(|_| json(self.ai.status(0))),
+            (Method::Get, "/api/ai/usage") => Ok(json(serde_json::json!({ "records": usage::load() }))),
+            (Method::Post, "/api/ai/usage/clear") => usage::clear().map(|_| json(serde_json::json!({ "records": [] }))),
             (Method::Get, "/api/output") => {
                 let path = self.job.lock().unwrap().out.clone();
                 return serve_file(req, path, "video/mp4");
