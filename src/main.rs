@@ -11,13 +11,16 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod audio;
 mod encoder;
+mod fx;
 mod gpu;
 mod ibl;
 mod model;
 mod particles;
 mod prefix;
 mod raster;
+mod shapes;
 mod render;
 mod spec;
 mod studio;
@@ -78,6 +81,7 @@ fn parse_args() -> Result<Args> {
             "-h" | "--help" => {
                 println!("usage: gymia-render <spec.json> -o out.mp4 [--fonts DIR] [--assets-dir DIR] [--threads N] [--still N | --stills a,b] [--no-audio] [--encoder x264|auto|nvenc|amf|qsv|mf] [--gpu auto|on|off] [--raw | --raw-yuv]");
                 println!("       gymia-render studio <scene.json | scene.mjs> [--port N] [--no-open] [--fonts DIR] [--cmd \"node build.mjs\"]");
+                println!("       gymia-render analyze <audio> [--fps 30] [-o analysis.json]   loudness, 8 bands, beats, bpm per frame");
                 std::process::exit(0);
             }
             s if !have_spec => {
@@ -143,6 +147,9 @@ fn main() -> Result<()> {
     if std::env::args().nth(1).as_deref() == Some("studio") {
         return studio::run(std::env::args().skip(2).collect());
     }
+    if std::env::args().nth(1).as_deref() == Some("analyze") {
+        return audio::run(std::env::args().skip(2).collect());
+    }
     if std::env::args().nth(1).as_deref() == Some("studio-thumb") {
         return studio::thumb(std::env::args().skip(2).collect());
     }
@@ -159,7 +166,8 @@ fn main() -> Result<()> {
         rayon::ThreadPoolBuilder::new().num_threads(n).build_global().ok();
     }
     let raw = std::fs::read(&args.spec).with_context(|| format!("read {}", args.spec.display()))?;
-    let spec: spec::Spec = serde_json::from_slice(&raw).context("parse spec")?;
+    let mut spec: spec::Spec = serde_json::from_slice(&raw).context("parse spec")?;
+    spec.fold_motion_blur();
     let base = spec
         .assets_dir
         .clone()

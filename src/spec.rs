@@ -25,6 +25,35 @@ pub struct Spec {
     pub audio: Vec<AudioTrack>,
     #[serde(default)]
     pub encode: Encode,
+    /// Whole-video finishing (grade, LUT, bloom, grain, vignette, chroma).
+    #[serde(default)]
+    pub post: Option<Post>,
+    /// Motion blur: `frames` holds `samples` sub-frames per output frame (spread over the
+    /// shutter) that are averaged. See anim.mjs `motionBlurFrames`.
+    #[serde(default)]
+    pub motion_blur: Option<MotionBlur>,
+}
+
+impl Spec {
+    /// With motion blur, `frames` holds `samples` sub-frames per output frame: fold each
+    /// run into one `Motion` node so the rest of the pipeline sees output frames only.
+    pub fn fold_motion_blur(&mut self) {
+        let Some(s) = self.motion_blur.as_ref().map(|m| m.samples as usize).filter(|s| *s > 1) else { return };
+        let frames = std::mem::take(&mut self.frames);
+        let mut out = Vec::with_capacity(frames.len() / s + 1);
+        let mut it = frames.into_iter().peekable();
+        while it.peek().is_some() {
+            let chunk: Vec<Vec<Node>> = it.by_ref().take(s).collect();
+            out.push(vec![Node::Motion(chunk)]);
+        }
+        self.frames = out;
+    }
+}
+
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionBlur {
+    pub samples: u32,
 }
 
 fn black() -> String {
@@ -98,6 +127,11 @@ pub struct Fx {
     pub origin: [f32; 2],
     #[serde(default = "onef")]
     pub opacity: f32,
+    /// How the node mixes with what is under it: normal, multiply, screen, overlay, darken,
+    /// lighten, colorDodge, colorBurn, hardLight, softLight, difference, exclusion, hue,
+    /// saturation, color, luminosity, add.
+    #[serde(default)]
+    pub blend: Option<String>,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -130,7 +164,8 @@ pub enum Paint {
 #[derive(Deserialize, Clone, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Gradient {
-    /// "radial" (cx, cy, r) or "linear" (x0,y0 -> x1,y1); local px of the node.
+    /// "radial" (cx, cy, r), "linear" (x0,y0 -> x1,y1), "conic" (cx, cy, angle) or
+    /// "noise" (scale, seed, octaves, time; stops map the noise value 0..1); local px.
     pub kind: String,
     #[serde(default)]
     pub cx: f32,
@@ -150,6 +185,18 @@ pub struct Gradient {
     #[serde(default)]
     pub rel: bool,
     pub stops: Vec<(f32, String)>,
+    /// "conic": start angle in degrees around (cx, cy).
+    #[serde(default)]
+    pub angle: f32,
+    /// "noise": feature size px, seed, octaves (detail), and `time` to animate it.
+    #[serde(default)]
+    pub scale: Option<f32>,
+    #[serde(default)]
+    pub seed: u32,
+    #[serde(default)]
+    pub octaves: Option<u32>,
+    #[serde(default)]
+    pub time: f32,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -178,6 +225,11 @@ pub enum Node {
     Group(Group),
     Camera(Camera),
     Particles(Particles),
+    Post(Post),
+    Path(PathNode),
+    /// Internal: one output frame's motion-blur sub-frames (built by `fold_motion_blur`).
+    #[serde(skip)]
+    Motion(Vec<Vec<Node>>),
     Rect(Rect),
     Image(Image),
     Svg(Svg),
@@ -354,6 +406,12 @@ pub struct Video {
     pub time: f64,
     #[serde(default = "yes", rename = "loop")]
     pub looped: bool,
+    /// Green/blue screen: make `key.color` transparent.
+    #[serde(default)]
+    pub key: Option<ChromaKey>,
+    /// Use only part of the source: [x, y, w, h] as fractions 0..1 of the source frame.
+    #[serde(default)]
+    pub crop: Option<[f32; 4]>,
     /// contain (default) | cover | fill
     #[serde(default = "contain")]
     pub fit: String,
@@ -380,6 +438,18 @@ pub struct Group {
     /// layers, shows one alone or hides it, and lets the AI change one layer only.
     #[serde(default)]
     pub layer: Option<String>,
+    /// Image effects on the whole group, applied in order.
+    #[serde(default)]
+    pub effects: Vec<Effect>,
+    /// A matte: the group shows only where this node is drawn (alpha), bright (luma), or the
+    /// opposite (invert / invertLuma). Drawn in the group's own coordinates.
+    #[serde(default)]
+    pub mask: Option<Box<Node>>,
+    #[serde(default)]
+    pub mask_mode: Option<String>,
+    /// Soft matte edge, blur px.
+    #[serde(default)]
+    pub mask_feather: f32,
     /// Multiplane depth in px behind the screen plane (negative: in front of it). A group
     /// with a depth is seen through the frame's camera: parallax, depth of field and fog.
     /// At rest (camera at 0,0,0) it looks exactly as drawn.
@@ -392,6 +462,174 @@ pub struct Group {
     #[serde(default)]
     pub light_color: Option<String>,
     pub children: Vec<Node>,
+}
+
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ChromaKey {
+    #[serde(default = "green")]
+    pub color: String,
+    /// How far from the key colour still counts as background (0..1, default 0.15).
+    #[serde(default = "key_tol")]
+    pub tolerance: f32,
+    /// Edge softness (default 0.08).
+    #[serde(default = "key_soft")]
+    pub softness: f32,
+    /// Remove the key colour's tint from edges (default true).
+    #[serde(default = "yes_key")]
+    pub spill: bool,
+}
+fn green() -> String {
+    "#00ff00".into()
+}
+fn key_tol() -> f32 {
+    0.15
+}
+fn key_soft() -> f32 {
+    0.08
+}
+fn yes_key() -> bool {
+    true
+}
+
+/// One image effect. Every field present is applied, in this order: shadow, blur, colour
+/// (brightness, contrast, saturate, hue, tint, invert), glow.
+#[derive(Deserialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Effect {
+    /// Gaussian blur, px.
+    #[serde(default)]
+    pub blur: Option<f32>,
+    /// Multiplier: 1 = unchanged.
+    #[serde(default)]
+    pub brightness: Option<f32>,
+    #[serde(default)]
+    pub contrast: Option<f32>,
+    #[serde(default)]
+    pub saturate: Option<f32>,
+    /// Hue rotation, degrees.
+    #[serde(default)]
+    pub hue: Option<f32>,
+    /// Colourise toward this colour by `tint_amount` (default 1).
+    #[serde(default)]
+    pub tint: Option<String>,
+    #[serde(default)]
+    pub tint_amount: Option<f32>,
+    /// 0..1.
+    #[serde(default)]
+    pub invert: Option<f32>,
+    /// Bright parts bleed light: radius px, strength (1 = normal), threshold 0..1 (0 = everything glows).
+    #[serde(default)]
+    pub glow: Option<Glow>,
+    /// Drop shadow of the whole group's silhouette.
+    #[serde(default)]
+    pub shadow: Option<Shadow>,
+}
+
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Glow {
+    #[serde(default = "glow_radius")]
+    pub radius: f32,
+    #[serde(default = "onef")]
+    pub strength: f32,
+    #[serde(default)]
+    pub threshold: f32,
+    /// Tint the glow (default: the content's own colours).
+    #[serde(default)]
+    pub color: Option<String>,
+}
+fn glow_radius() -> f32 {
+    20.0
+}
+
+/// Whole-frame finishing, like a colourist's grade. `Spec.post` for the whole video; a
+/// `post` node in a frame replaces it for that frame (to animate it).
+#[derive(Deserialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Post {
+    /// Exposure in stops (+1 = twice as bright).
+    #[serde(default)]
+    pub exposure: f32,
+    /// 1 = unchanged.
+    #[serde(default)]
+    pub contrast: Option<f32>,
+    #[serde(default)]
+    pub saturation: Option<f32>,
+    /// Warm (+) / cool (-), about -1..1.
+    #[serde(default)]
+    pub temperature: f32,
+    /// Green (-) / magenta (+), about -1..1.
+    #[serde(default)]
+    pub tint: f32,
+    /// Lift shadows / crush (+/-, about -0.2..0.2).
+    #[serde(default)]
+    pub lift: f32,
+    /// A .cube 3D LUT file and how much of it to apply (default 1).
+    #[serde(default)]
+    pub lut: Option<String>,
+    #[serde(default)]
+    pub lut_mix: Option<f32>,
+    /// Bloom over the whole frame.
+    #[serde(default)]
+    pub bloom: Option<Glow>,
+    /// Film grain amount (0.05 subtle, 0.15 strong) and grain size px.
+    #[serde(default)]
+    pub grain: f32,
+    #[serde(default)]
+    pub grain_size: Option<f32>,
+    /// Darkened corners 0..1, and how far in they reach (0..1, default 0.5).
+    #[serde(default)]
+    pub vignette: f32,
+    #[serde(default)]
+    pub vignette_size: Option<f32>,
+    /// Chromatic aberration: red/blue split at the edges, px.
+    #[serde(default)]
+    pub chroma: f32,
+}
+
+/// A vector shape from SVG path data, drawn natively (fill, stroke, dash, trim).
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PathNode {
+    #[serde(flatten)]
+    pub fx: Fx,
+    /// SVG path data ("M0 0 L100 0 A50 50 0 0 1 ..."), in local px.
+    pub d: String,
+    /// Offset of the path's origin.
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub fill: Option<Paint>,
+    #[serde(default)]
+    pub stroke: Option<PathStroke>,
+    /// Draw only part of the outline: [start, end] or [start, end, offset], fractions of its
+    /// length (animate end 0 -> 1 to draw the line on).
+    #[serde(default)]
+    pub trim: Option<Vec<f32>>,
+}
+
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PathStroke {
+    #[serde(default = "stroke_w")]
+    pub w: f32,
+    pub color: Paint,
+    /// butt | round | square
+    #[serde(default)]
+    pub cap: Option<String>,
+    /// miter | round | bevel
+    #[serde(default)]
+    pub join: Option<String>,
+    #[serde(default)]
+    pub dash: Vec<f32>,
+    #[serde(default)]
+    pub dash_offset: f32,
+}
+fn stroke_w() -> f32 {
+    2.0
 }
 
 /// A particle emitter. Stateless: every particle's path is a closed-form function of
@@ -472,9 +710,6 @@ pub struct Particles {
     /// Streak length for "spark", in seconds of motion.
     #[serde(default = "streak_default")]
     pub streak: f32,
-    /// "add" makes overlaps glow (fire, magic, sparks); default normal.
-    #[serde(default)]
-    pub blend: Option<String>,
 }
 fn life_default() -> [f32; 2] {
     [1.0, 2.0]
@@ -627,6 +862,9 @@ pub enum Align {
 pub struct BoxNode {
     #[serde(flatten)]
     pub fx: Fx,
+    /// Frosted glass: blur (and recolour) whatever is behind the box, inside its shape.
+    #[serde(default)]
+    pub backdrop: Option<Effect>,
     #[serde(default)]
     pub x: f32,
     #[serde(default)]
@@ -731,6 +969,19 @@ pub struct Text {
     pub bg: Option<LineBg>,
     #[serde(default)]
     pub shadow: Option<Shadow>,
+    /// Fill paint for the letters (gradient, conic, noise); overrides `color`. Coordinates
+    /// are the text block's local px.
+    #[serde(default)]
+    pub fill: Option<Paint>,
+    /// Outline the letters: { w, color }. With `fill: "transparent"` gives hollow text.
+    #[serde(default)]
+    pub stroke: Option<Border>,
+    /// Animate letters, words or lines one by one: `split` picks the unit and `each[i]` is
+    /// unit i's transform/opacity/colour (about the unit's centre). Layout and kerning stay.
+    #[serde(default)]
+    pub split: Option<String>,
+    #[serde(default)]
+    pub each: Vec<UnitFx>,
     #[serde(default)]
     pub x: f32,
     #[serde(default)]
@@ -743,6 +994,24 @@ pub struct Text {
     #[serde(default)]
     pub margin: [f32; 4],
 }
+/// One letter / word / line of a split text.
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct UnitFx {
+    #[serde(default)]
+    pub tx: f32,
+    #[serde(default)]
+    pub ty: f32,
+    #[serde(default = "onef")]
+    pub scale: f32,
+    #[serde(default)]
+    pub rot: f32,
+    #[serde(default = "onef")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
 fn w400() -> u16 {
     400
 }
@@ -764,8 +1033,9 @@ impl Node {
             Node::Text(n) => Some(&n.fx),
             Node::Video(n) => Some(&n.fx),
             Node::Model(n) => Some(&n.fx),
-            Node::Use { .. } | Node::Camera(_) => None,
+            Node::Use { .. } | Node::Camera(_) | Node::Post(_) | Node::Motion(_) => None,
             Node::Particles(p) => Some(&p.fx),
+            Node::Path(p) => Some(&p.fx),
         }
     }
 }

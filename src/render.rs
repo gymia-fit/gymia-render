@@ -1,6 +1,6 @@
 //! Layout (a small CSS-flex subset) and painting of one frame's node list.
 
-use crate::raster::{self, parse_color, shader, with_alpha};
+use crate::raster::{self, parse_color, with_alpha};
 use crate::spec::*;
 use crate::text::{self, fonts, Laid};
 use resvg::tiny_skia::{
@@ -72,7 +72,7 @@ fn stretchable(n: &Node) -> bool {
 }
 
 impl<'a> Scene<'a> {
-    fn resolve(&self, n: &'a Node) -> &'a Node {
+    pub fn resolve(&self, n: &'a Node) -> &'a Node {
         match n {
             Node::Use { id } => self.defs.get(id).map(|d| self.resolve(d)).unwrap_or(n),
             _ => n,
@@ -101,7 +101,7 @@ impl<'a> Scene<'a> {
             Node::Group(g) => L { w: 0.0, h: 0.0, kind: K::Group(g) },
             Node::Video(v) => L { w: v.w, h: v.h, kind: K::Video(v) },
             Node::Model(m) => L { w: m.w, h: m.h, kind: K::Model(m) },
-            Node::Use { .. } | Node::Camera(_) | Node::Particles(_) => L { w: 0.0, h: 0.0, kind: K::Empty },
+            Node::Use { .. } | Node::Camera(_) | Node::Particles(_) | Node::Post(_) | Node::Path(_) | Node::Motion(_) => L { w: 0.0, h: 0.0, kind: K::Empty },
         }
     }
 
@@ -275,6 +275,17 @@ pub fn camera_view(cam: &Camera, depth: f32, w: f32, h: f32) -> Option<(Transfor
     Some((t, blur.min(60.0), fog.clamp(0.0, 1.0)))
 }
 
+/// A group's own transform (CSS order about its origin ox, oy).
+pub fn group_t(parent: Transform, g: &Group) -> Transform {
+    let fx = &g.fx;
+    parent
+        .pre_translate(fx.tx, fx.ty)
+        .pre_translate(g.ox, g.oy)
+        .pre_concat(Transform::from_rotate(fx.rot))
+        .pre_scale(fx.scale, fx.scale)
+        .pre_translate(-g.ox, -g.oy)
+}
+
 /// Fog and light on a premultiplied layer, in place.
 fn grade_layer(pm: &mut Pixmap, fog: f32, fog_color: Option<Color>, light: f32, light_color: Option<Color>) {
     let lc = light_color.map(|c| [c.red(), c.green(), c.blue()]).unwrap_or([1.0; 3]);
@@ -325,44 +336,101 @@ impl<'a> Scene<'a> {
                 ctx.cam = Some(c.clone());
                 return;
             }
+            Node::Post(_) => return,
+            Node::Motion(samples) => return self.paint_motion(samples, ctx, parent),
             Node::Particles(p) => return crate::particles::paint(p, ctx.pm, ctx.mask.as_ref(), parent, opacity),
-            Node::Group(g) if g.depth.is_some() || g.light.is_some() || g.light_color.is_some() => {
-                return self.paint_layer(n, g, ctx, parent, opacity);
-            }
             _ => {}
+        }
+        let blend = n.fx().and_then(|f| f.blend.as_deref()).filter(|b| *b != "normal");
+        let group = match n {
+            Node::Group(g) => Some(g),
+            _ => None,
+        };
+        let special = blend.is_some() || group.is_some_and(|g| g.depth.is_some() || g.light.is_some() || g.light_color.is_some() || !g.effects.is_empty() || g.mask.is_some());
+        if special {
+            return self.paint_fx(n, group, blend, ctx, parent, opacity);
         }
         self.paint_node(n, ctx, parent, opacity);
     }
 
-    /// A multiplane layer: projected through the camera, then blurred, fogged and lit.
-    fn paint_layer(&self, n: &'a Node, g: &'a Group, ctx: &mut Ctx, parent: Transform, opacity: f32) {
-        let cam = ctx.cam.clone().unwrap_or_default();
-        let depth = g.depth.unwrap_or(0.0);
-        let Some((ct, blur, fog)) = camera_view(&cam, depth, self.w as f32, self.h as f32) else { return };
-        let t = parent.pre_concat(ct);
+    /// Motion blur: draw every sub-frame over the current background and average them.
+    fn paint_motion(&self, samples: &'a [Vec<Node>], ctx: &mut Ctx, parent: Transform) {
+        if samples.is_empty() {
+            return;
+        }
+        let base = ctx.pm.clone();
+        let mut acc = vec![0u32; base.data().len()];
+        for nodes in samples {
+            let mut pm = base.clone();
+            {
+                let mut c = Ctx { pm: &mut pm, mask: None, cam: None };
+                for n in nodes {
+                    self.paint_root(n, &mut c, parent, 1.0);
+                }
+            }
+            for (a, v) in acc.iter_mut().zip(pm.data()) {
+                *a += *v as u32;
+            }
+        }
+        let k = samples.len() as u32;
+        for (d, a) in ctx.pm.data_mut().iter_mut().zip(acc) {
+            *d = ((a + k / 2) / k) as u8;
+        }
+    }
+
+    /// A node drawn offscreen first: multiplane projection (depth, DOF, fog, light), group
+    /// effects, matte, then composited with its blend mode.
+    fn paint_fx(&self, n: &'a Node, g: Option<&'a Group>, blend: Option<&str>, ctx: &mut Ctx, parent: Transform, opacity: f32) {
         let device = (parent.sx * parent.sx + parent.ky * parent.ky).sqrt(); // output px per scene px
-        let sigma = blur * device;
-        let light = g.light.unwrap_or(1.0);
-        let fog_color = cam.fog_color.as_deref().map(parse_color);
-        let light_color = g.light_color.as_deref().map(parse_color);
+        let mut t = parent;
+        let (mut sigma, mut fog, mut light, mut light_color, mut fog_color) = (0.0, 0.0, 1.0, None, None);
+        if let Some(g) = g.filter(|g| g.depth.is_some() || g.light.is_some() || g.light_color.is_some()) {
+            let cam = ctx.cam.clone().unwrap_or_default();
+            let Some((ct, b, f)) = camera_view(&cam, g.depth.unwrap_or(0.0), self.w as f32, self.h as f32) else { return };
+            t = parent.pre_concat(ct);
+            sigma = b * device;
+            fog = f;
+            light = g.light.unwrap_or(1.0);
+            light_color = g.light_color.as_deref().map(parse_color);
+            fog_color = cam.fog_color.as_deref().map(parse_color);
+        }
         let graded = fog > 0.002 || (light - 1.0).abs() > 0.002 || light_color.is_some();
-        if sigma < 0.3 && !graded {
+        let has_fx = g.is_some_and(|g| !g.effects.is_empty() || g.mask.is_some());
+        if sigma < 0.3 && !graded && !has_fx && blend.is_none() {
             return self.paint_node(n, ctx, t, opacity);
         }
         let Some(mut layer) = Pixmap::new(ctx.pm.width(), ctx.pm.height()) else { return };
         {
-            let mut lc = Ctx { pm: &mut layer, mask: None, cam: None };
+            let mut lc = Ctx { pm: &mut layer, mask: None, cam: ctx.cam.clone() };
             self.paint_node(n, &mut lc, t, 1.0);
         }
         raster::blur_pixmap(&mut layer, sigma);
-        if graded {
-            grade_layer(&mut layer, fog, fog_color, light, light_color);
+        if let Some(g) = g {
+            let scale = (t.sx * t.sx + t.ky * t.ky).sqrt(); // device px per group px
+            crate::fx::apply_effects(&mut layer, &g.effects, scale);
+            if graded {
+                grade_layer(&mut layer, fog, fog_color, light, light_color);
+            }
+            if let Some(m) = &g.mask {
+                let Some(mut mp) = Pixmap::new(ctx.pm.width(), ctx.pm.height()) else { return };
+                {
+                    let mut mc = Ctx { pm: &mut mp, mask: None, cam: ctx.cam.clone() };
+                    self.paint_root(m, &mut mc, group_t(t, g), 1.0);
+                }
+                let cov = crate::fx::coverage(&mp, g.mask_mode.as_deref(), g.mask_feather * scale);
+                crate::fx::apply_coverage(&mut layer, &cov);
+            }
         }
-        let pp = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Nearest };
+        let pp = PixmapPaint { opacity, blend_mode: crate::fx::blend_mode(blend), quality: FilterQuality::Nearest };
         ctx.pm.draw_pixmap(0, 0, layer.as_ref(), &pp, Transform::identity(), ctx.mask.as_ref());
     }
 
     fn paint_node(&self, n: &'a Node, ctx: &mut Ctx, parent: Transform, opacity: f32) {
+        match n {
+            Node::Path(p) => return crate::shapes::paint(p, ctx.pm, ctx.mask.as_ref(), parent, opacity),
+            Node::Particles(p) => return crate::particles::paint(p, ctx.pm, ctx.mask.as_ref(), parent, opacity),
+            _ => {}
+        }
         let (avail, forced) = match n {
             Node::Box(b) => (b.w, None),
             Node::Text(t) => (t.w, t.w),
@@ -399,16 +467,11 @@ impl<'a> Scene<'a> {
             return;
         }
         if let K::Group(g) = &l.kind {
-            let t = parent
-                .pre_translate(fx.tx, fx.ty)
-                .pre_translate(g.ox, g.oy)
-                .pre_concat(Transform::from_rotate(fx.rot))
-                .pre_scale(fx.scale, fx.scale)
-                .pre_translate(-g.ox, -g.oy);
-            return self.paint_group(g, ctx, t, op);
+            return self.paint_group(g, ctx, group_t(parent, g), op);
         }
         let t = node_t(parent, x, y, l.w, l.h, fx);
         let composite = match &l.kind {
+            K::Box(b, _) if b.backdrop.is_some() => false, // the backdrop must see the scene, not an empty layer
             K::Box(b, kids) => !kids.is_empty() && (b.bg.is_some() || b.border.is_some() || kids.len() > 1 || !b.shadows.is_empty()) || kids.iter().any(|k| matches!(k.2.kind, K::Box(..) | K::Text(..))),
             K::Text(t, laid) => t.bg.is_some() || t.shadow.is_some() || laid.lines.len() > 1 || laid.lines.iter().any(|l| l.glyphs.len() > 1),
             _ => false,
@@ -489,6 +552,9 @@ impl<'a> Scene<'a> {
     fn paint_content(&self, l: &L<'a>, ctx: &mut Ctx, t: Transform, op: f32) {
         match &l.kind {
             K::Box(b, kids) => {
+                if let (Some(bd), Some(path)) = (&b.backdrop, raster::rrect(0.0, 0.0, l.w, l.h, b.r.corners())) {
+                    crate::fx::backdrop(ctx.pm, &path, t, bd, op, ctx.mask.as_ref());
+                }
                 paint_shape(ctx, t, l.w, l.h, &b.r.corners(), b.bg.as_ref(), b.border.as_ref(), &b.shadows, op);
                 let saved = if b.clip {
                     let bw = b.border.as_ref().map(|x| x.w).unwrap_or(0.0);
@@ -515,7 +581,13 @@ impl<'a> Scene<'a> {
                 }
             }
             K::Video(v) => {
-                if let Some(pm) = crate::video::frame(v) {
+                let prepped = |pm: std::sync::Arc<Pixmap>| -> std::sync::Arc<Pixmap> {
+                    if v.key.is_none() && v.crop.is_none() {
+                        return pm;
+                    }
+                    crate::fx::video_prep(&pm, v.crop, v.key.as_ref()).map(std::sync::Arc::new).unwrap_or(pm)
+                };
+                if let Some(pm) = crate::video::frame(v).map(prepped) {
                     if !blit_scaled(ctx, t, &pm, 0.0, 0.0, v.w, v.h, op) {
                         let st = Transform::from_scale(v.w / pm.width() as f32, v.h / pm.height() as f32);
                         let pat = Pattern::new((*pm).as_ref(), SpreadMode::Pad, FilterQuality::Bicubic, op, st);
@@ -611,7 +683,7 @@ fn paint_shape(ctx: &mut Ctx, t: Transform, w: f32, h: f32, r: &[f32; 4], fill: 
             let e = cached.unwrap_or_else(|| {
                 let mut pm = Pixmap::new(w.ceil().max(1.0) as u32, h.ceil().max(1.0) as u32).unwrap();
                 if let Some(p) = raster::rrect(0.0, 0.0, w, h, *r) {
-                    pm.fill_path(&p, &raster::paint(shader(f, 1.0)), FillRule::Winding, Transform::identity(), None);
+                    raster::fill_paint(&mut pm, &p, f, 1.0, Transform::identity(), None);
                 }
                 let e = std::sync::Arc::new((pm, 0.0));
                 raster::caches().shadows.write().unwrap().insert(key, e.clone());
@@ -629,7 +701,7 @@ fn paint_shape(ctx: &mut Ctx, t: Transform, w: f32, h: f32, r: &[f32; 4], fill: 
     }
     if let Some(f) = fill {
         if let Some(p) = raster::rrect(0.0, 0.0, w, h, *r) {
-            ctx.pm.fill_path(&p, &raster::paint(shader(f, op)), FillRule::Winding, t, ctx.mask.as_ref());
+            raster::fill_paint(ctx.pm, &p, f, op, t, ctx.mask.as_ref());
         }
     }
     if let Some(b) = border {
@@ -850,14 +922,68 @@ fn line_x(align: TextAlign, box_w: f32, line_w: f32) -> f32 {
     }
 }
 
+/// Unit index (letter / word / line) of every glyph, plus each unit's centre, for split text.
+fn text_units(tx: &Text, laid: &Laid, box_w: f32) -> Option<(Vec<Vec<usize>>, Vec<(f32, f32)>)> {
+    let split = tx.split.as_deref()?;
+    let f = fonts();
+    let mut idx = Vec::new();
+    let mut bounds: Vec<(f32, f32, f32)> = Vec::new(); // x0, x1, baseline
+    let mut unit: isize = -1;
+    for (li, line) in laid.lines.iter().enumerate() {
+        let lx = line_x(tx.align, box_w, line.width);
+        let bl = laid.baseline(li);
+        let mut prev_space = true;
+        if split == "line" {
+            unit += 1;
+        }
+        let mut row = Vec::new();
+        for g in &line.glyphs {
+            let visible = g.emoji.as_deref().is_some_and(|c| !c.trim().is_empty()) || f.outline(g.face, g.gid).is_some();
+            match split {
+                "word" if visible && prev_space => unit += 1,
+                "char" | "letter" if visible => unit += 1,
+                _ => {}
+            }
+            prev_space = !visible;
+            let u = unit.max(0) as usize;
+            row.push(u);
+            if visible {
+                let (x0, x1) = (lx + g.x, lx + g.x + g.adv);
+                if bounds.len() <= u {
+                    bounds.resize(u + 1, (f32::MAX, f32::MIN, bl));
+                }
+                let b = &mut bounds[u];
+                *b = (b.0.min(x0), b.1.max(x1), bl);
+            }
+        }
+        idx.push(row);
+    }
+    let centres = bounds.iter().map(|b| ((b.0 + b.1) / 2.0, b.2 - laid.size * 0.35)).collect();
+    Some((idx, centres))
+}
+
 fn glyphs_into(ctx: &mut Ctx, t: Transform, tx: &Text, laid: &Laid, box_w: f32, op: f32, solid: Option<Color>) {
     let f = fonts();
     let base = parse_color(&tx.color);
     let span_colors: Vec<Option<Color>> = tx.spans.iter().map(|s| s.color.as_ref().map(|c| parse_color(c))).collect();
+    let units = text_units(tx, laid, box_w);
     for (li, line) in laid.lines.iter().enumerate() {
         let lx = line_x(tx.align, box_w, line.width);
         let bl = laid.baseline(li);
-        for g in &line.glyphs {
+        for (gi, g) in line.glyphs.iter().enumerate() {
+            // Per-unit transform about the unit centre.
+            let (mut ut, mut uop, mut ucol) = (t, op, None);
+            if let Some((idx, centres)) = &units {
+                let u = idx[li][gi];
+                if let (Some(e), Some(&(cx, cy))) = (tx.each.get(u), centres.get(u)) {
+                    if op * e.opacity <= 0.002 || e.scale.abs() < 1e-4 {
+                        continue;
+                    }
+                    ut = t.pre_translate(cx + e.tx, cy + e.ty).pre_concat(Transform::from_rotate(e.rot)).pre_scale(e.scale, e.scale).pre_translate(-cx, -cy);
+                    uop = op * e.opacity;
+                    ucol = e.color.as_deref().map(parse_color);
+                }
+            }
             let face = &f.faces[g.face];
             if let Some(cluster) = &g.emoji {
                 if solid.is_some() || cluster.trim().is_empty() {
@@ -869,14 +995,33 @@ fn glyphs_into(ctx: &mut Ctx, t: Transform, tx: &Text, laid: &Laid, box_w: f32, 
                 let w = g.adv.max(1.0) + 2.0 * pad;
                 let h = (a + d) * laid.size + 2.0 * pad;
                 let svg = raster::emoji_svg(cluster, laid.size, w, h, asc, pad);
-                draw_svg_markup(ctx, t.pre_translate(lx + g.x - pad, bl - asc), &svg, w, h, op);
+                draw_svg_markup(ctx, ut.pre_translate(lx + g.x - pad, bl - asc), &svg, w, h, uop);
                 continue;
             }
             let Some(path) = f.outline(g.face, g.gid) else { continue };
-            let c = solid.unwrap_or_else(|| g.color.and_then(|i| span_colors.get(i).copied().flatten()).unwrap_or(base));
             let s = laid.size / face.upem;
-            let gt = t.pre_translate(lx + g.x, bl - g.y_off).pre_scale(s, -s);
-            ctx.pm.fill_path(&path, &raster::paint(Shader::SolidColor(with_alpha(c, op))), FillRule::Winding, gt, ctx.mask.as_ref());
+            let local = Transform::from_translate(lx + g.x, bl - g.y_off).pre_scale(s, -s);
+            if solid.is_none() && (tx.fill.is_some() || tx.stroke.is_some()) {
+                // Glyph in the text block's px so a gradient spans the whole block.
+                let Some(gp) = path.as_ref().clone().transform(local) else { continue };
+                // Outline first, fill on top (CSS paint-order: stroke), so thick outlines don't eat the letters.
+                if let Some(st) = &tx.stroke {
+                    let stroke = resvg::tiny_skia::Stroke { width: st.w, line_join: resvg::tiny_skia::LineJoin::Round, ..Default::default() };
+                    if let Some(o) = gp.stroke(&stroke, 1.0) {
+                        ctx.pm.fill_path(&o, &raster::paint(Shader::SolidColor(with_alpha(parse_color(&st.color), uop))), FillRule::Winding, ut, ctx.mask.as_ref());
+                    }
+                }
+                match (&tx.fill, ucol) {
+                    (Some(fill), None) => raster::fill_paint(ctx.pm, &gp, fill, uop, ut, ctx.mask.as_ref()),
+                    _ => {
+                        let c = ucol.unwrap_or_else(|| g.color.and_then(|i| span_colors.get(i).copied().flatten()).unwrap_or(base));
+                        ctx.pm.fill_path(&gp, &raster::paint(Shader::SolidColor(with_alpha(c, uop))), FillRule::Winding, ut, ctx.mask.as_ref());
+                    }
+                }
+                continue;
+            }
+            let c = solid.or(ucol).unwrap_or_else(|| g.color.and_then(|i| span_colors.get(i).copied().flatten()).unwrap_or(base));
+            ctx.pm.fill_path(&path, &raster::paint(Shader::SolidColor(with_alpha(c, uop))), FillRule::Winding, ut.pre_concat(local), ctx.mask.as_ref());
         }
     }
 }
@@ -917,7 +1062,10 @@ fn paint_text(ctx: &mut Ctx, t: Transform, tx: &Text, laid: &Laid, box_w: f32, o
             })
             .unwrap();
             let e = std::sync::Arc::new((pm, m));
-            raster::caches().shadows.write().unwrap().insert(key, e.clone());
+            if tx.each.is_empty() {
+                // Animated split text changes every frame: keep it out of the cache.
+                raster::caches().shadows.write().unwrap().insert(key, e.clone());
+            }
             e
         });
         let pp = PixmapPaint { opacity: op, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Bilinear };
@@ -951,7 +1099,71 @@ pub fn render_nodes_scaled(spec: &Spec, scene: &Scene, nodes: &[Node], scale: f3
     for n in nodes {
         scene.paint_root(n, &mut ctx, t, 1.0);
     }
+    finish(spec, nodes, &mut pm, 0, scale);
     pm
+}
+
+/// Layout problems in one frame: text cut off by the canvas edge, text under the
+/// TikTok/Reels/Shorts buttons and caption area (vertical video), and texts overlapping.
+pub fn lint(spec: &Spec, scene: &Scene, idx: usize) -> Vec<String> {
+    let (w, h) = (spec.width as f32, spec.height as f32);
+    let mut boxes: Vec<(String, [f32; 4])> = vec![];
+    fn walk<'a>(scene: &Scene<'a>, n: &'a Node, t: Transform, op: f32, out: &mut Vec<(String, [f32; 4])>) {
+        let n = scene.resolve(n);
+        match n {
+            Node::Group(g) => {
+                let op = op * g.fx.opacity;
+                for c in &g.children {
+                    walk(scene, c, group_t(t, g), op, out);
+                }
+            }
+            Node::Motion(ss) => {
+                if let Some(nodes) = ss.get(ss.len() / 2) {
+                    for c in nodes {
+                        walk(scene, c, t, op, out);
+                    }
+                }
+            }
+            Node::Text(tx) if op * tx.fx.opacity > 0.05 => {
+                let l = scene.lay(n, tx.w, tx.w);
+                let (x, y) = (tx.x - tx.anchor[0] * l.w + tx.fx.tx, tx.y - tx.anchor[1] * l.h + tx.fx.ty);
+                let mut pts = [(x, y), (x + l.w, y), (x, y + l.h), (x + l.w, y + l.h)].map(|(a, b)| resvg::tiny_skia::Point::from_xy(a, b));
+                t.map_points(&mut pts);
+                let (x0, y0) = pts.iter().fold((f32::MAX, f32::MAX), |m, p| (m.0.min(p.x), m.1.min(p.y)));
+                let (x1, y1) = pts.iter().fold((f32::MIN, f32::MIN), |m, p| (m.0.max(p.x), m.1.max(p.y)));
+                let mut label: String = tx.text.clone().unwrap_or_else(|| tx.spans.iter().map(|s| s.text.as_str()).collect());
+                if label.chars().count() > 30 {
+                    label = label.chars().take(30).collect::<String>() + "...";
+                }
+                out.push((label, [x0, y0, x1, y1]));
+            }
+            _ => {}
+        }
+    }
+    for n in &spec.frames[idx] {
+        walk(scene, n, Transform::identity(), 1.0, &mut boxes);
+    }
+    let mut out = vec![];
+    let vertical = h > w * 1.4;
+    for (label, [x0, y0, x1, y1]) in &boxes {
+        if *x0 < -1.0 || *y0 < -1.0 || *x1 > w + 1.0 || *y1 > h + 1.0 {
+            out.push(format!("\"{label}\" goes past the edge of the frame ({:.0},{:.0} to {:.0},{:.0} on a {w:.0}x{h:.0} canvas)", x0, y0, x1, y1));
+        } else if vertical && (*y1 > h * 0.83 || (*x1 > w * 0.87 && *y1 > h * 0.45)) {
+            out.push(format!("\"{label}\" sits where TikTok/Reels/Shorts draw their caption and buttons (keep text above {:.0} px and left of {:.0} px in the lower half)", h * 0.83, w * 0.87));
+        }
+    }
+    for i in 0..boxes.len() {
+        for j in i + 1..boxes.len() {
+            let (a, b) = (&boxes[i].1, &boxes[j].1);
+            let ix = (a[2].min(b[2]) - a[0].max(b[0])).max(0.0);
+            let iy = (a[3].min(b[3]) - a[1].max(b[1])).max(0.0);
+            let small = ((a[2] - a[0]) * (a[3] - a[1])).min((b[2] - b[0]) * (b[3] - b[1])).max(1.0);
+            if ix * iy > 0.15 * small {
+                out.push(format!("\"{}\" overlaps \"{}\"", boxes[i].0, boxes[j].0));
+            }
+        }
+    }
+    out
 }
 
 pub fn render_frame(spec: &Spec, scene: &Scene, idx: usize) -> Pixmap {
@@ -980,11 +1192,32 @@ pub fn render_frame(spec: &Spec, scene: &Scene, idx: usize) -> Pixmap {
         let t = std::time::Instant::now();
         scene.paint_root(n, &mut ctx, Transform::identity(), 1.0);
         if prof {
-            let kind = match n { Node::Group(_) => "group", Node::Rect(_) => "rect", Node::Box(_) => "box", Node::Text(_) => "text", Node::Image(_) => "image", Node::Svg(_) => "svg", Node::Video(_) => "video", Node::Model(_) => "model", Node::Use { .. } => "use", Node::Camera(_) => "camera", Node::Particles(_) => "particles" };
+            let kind = match n { Node::Group(_) => "group", Node::Rect(_) => "rect", Node::Box(_) => "box", Node::Text(_) => "text", Node::Image(_) => "image", Node::Svg(_) => "svg", Node::Video(_) => "video", Node::Model(_) => "model", Node::Use { .. } => "use", Node::Camera(_) => "camera", Node::Particles(_) => "particles", Node::Post(_) => "post", Node::Path(_) => "path", Node::Motion(_) => "motion" };
             PROF.lock().unwrap().entry(format!("{i}:{kind}")).or_default().push(t.elapsed().as_secs_f64() * 1000.0);
         }
     }
+    finish(spec, &spec.frames[idx], &mut pm, idx as u64, 1.0);
     pm
+}
+
+/// The frame's finishing pass: a `post` node in the frame, else `spec.post`.
+pub fn finish(spec: &Spec, nodes: &[Node], pm: &mut Pixmap, seed: u64, scale: f32) {
+    let find = |ns: &'_ [Node]| {
+        ns.iter().rev().find_map(|n| match n {
+            Node::Post(p) => Some(p.clone()),
+            _ => None,
+        })
+    };
+    let p = find(nodes).or_else(|| {
+        nodes.iter().find_map(|n| match n {
+            Node::Motion(ss) => ss.first().and_then(|s| find(s)),
+            _ => None,
+        })
+    });
+    let p = p.as_ref();
+    if let Some(p) = p.or(spec.post.as_ref()) {
+        crate::fx::post(pm, p, seed, scale);
+    }
 }
 
 #[cfg(test)]
@@ -1020,6 +1253,35 @@ mod camera_tests {
         assert_eq!(near.1, 0.0); // in focus at depth 0
         // Dolly: past the camera is hidden.
         assert!(camera_view(&Camera { z: 2000.0, ..Default::default() }, 500.0, 10.0, 10.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod lint_tests {
+    use super::*;
+
+    #[test]
+    fn flags_cut_off_unsafe_and_overlapping_text() {
+        crate::text::load(&crate::default_fonts_dir()).unwrap();
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "width": 1080, "height": 1920, "fps": 30,
+            "frames": [[
+                { "t": "text", "text": "Way too wide for the frame here", "x": 900, "y": 200, "size": 90 },
+                { "t": "text", "text": "Caption zone", "x": 100, "y": 1800, "size": 60 },
+                { "t": "group", "tx": 0, "children": [
+                    { "t": "text", "text": "Hello", "x": 100, "y": 800, "size": 80 },
+                    { "t": "text", "text": "Hello", "x": 110, "y": 810, "size": 80 }
+                ] },
+                { "t": "text", "text": "Fine", "x": 100, "y": 400, "size": 60 }
+            ]]
+        }))
+        .unwrap();
+        let scene = Scene { defs: &spec.defs, w: spec.width, h: spec.height, prefix: None };
+        let found = lint(&spec, &scene, 0);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().any(|f| f.contains("past the edge")));
+        assert!(found.iter().any(|f| f.contains("TikTok")));
+        assert!(found.iter().any(|f| f.contains("overlaps")));
     }
 }
 

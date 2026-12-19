@@ -5,7 +5,7 @@
 use crate::raster::parse_color;
 use crate::spec::Particles;
 use resvg::tiny_skia::{
-    BlendMode, Color, FillRule, GradientStop, LineCap, Mask, Paint, PathBuilder, Pixmap, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform,
+    Color, FillRule, GradientStop, LineCap, Mask, Paint, PathBuilder, Pixmap, Point, RadialGradient, Rect, SpreadMode, Stroke, Transform,
 };
 
 /// Hard cap on live particles per emitter (keeps a typo like rate: 1e6 from hanging a render).
@@ -143,7 +143,8 @@ pub fn paint(p: &Particles, pm: &mut Pixmap, mask: Option<&Mask>, parent: Transf
         .pre_concat(Transform::from_rotate(p.fx.rot))
         .pre_scale(p.fx.scale, p.fx.scale)
         .pre_translate(-p.x, -p.y);
-    let blend = if p.blend.as_deref() == Some("add") { BlendMode::Plus } else { BlendMode::SourceOver };
+    // Each particle blends on its own (fx.blend: "add" makes overlaps glow).
+    let blend = crate::fx::blend_mode(p.fx.blend.as_deref());
     let sprite = p.sprite.as_deref().unwrap_or("dot");
     for l in simulate(p) {
         let a = l.alpha * op;

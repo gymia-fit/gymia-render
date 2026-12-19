@@ -811,6 +811,7 @@ dependencies = [
  "rustybuzz",
  "serde",
  "serde_json",
+ "svgtypes",
  "tiny_http",
  "tokio",
  "wgpu",

@@ -67,6 +67,7 @@ fn walk<'a>(n: &'a Node, defs: &'a HashMap<String, Node>, f: &mut dyn FnMut(&'a 
         Node::Video(v) => f(v),
         Node::Group(g) => g.children.iter().for_each(|c| walk(c, defs, f)),
         Node::Box(b) => b.children.iter().for_each(|c| walk(c, defs, f)),
+        Node::Motion(ss) => ss.iter().flatten().for_each(|c| walk(c, defs, f)),
         Node::Use { id } => {
             if let Some(d) = defs.get(id) {
                 walk(d, defs, f)
