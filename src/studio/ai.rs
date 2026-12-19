@@ -36,6 +36,10 @@ pub trait Host: Send + Sync {
     fn frame_jpeg(&self, frame: usize, h: u32) -> Result<Vec<u8>>;
     /// Size, fps, frame count and the load error, for the prompt.
     fn meta(&self) -> serde_json::Value;
+    /// The key saved in Settings; `None` falls back to the environment.
+    fn api_key(&self) -> Option<String>;
+    /// The project's assets: (kind, path relative to the assets folder, used by the scene).
+    fn assets(&self) -> Vec<(String, String, bool)>;
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -65,6 +69,12 @@ pub struct PromptRequest {
     /// The frame the user is looking at.
     #[serde(default)]
     frame: usize,
+    /// Change only this part of the video: first and last frame, inclusive.
+    #[serde(default)]
+    range: Option<[usize; 2]>,
+    /// The asset the request is about (path relative to the assets folder).
+    #[serde(default)]
+    asset: Option<String>,
 }
 
 use anthropic::types::beta::messages::{
@@ -136,7 +146,7 @@ impl Agent {
                 .enable_all()
                 .build()
                 .context("start the async runtime")
-                .and_then(|rt| rt.block_on(agent.run(host.as_ref(), &prompt, req.frame, &messages, &cancel)));
+                .and_then(|rt| rt.block_on(agent.run(host.as_ref(), &prompt, &req, &messages, &cancel)));
             let mut s = agent.state.lock().unwrap();
             match result {
                 Ok(text) => s.log.push(Entry { kind: "done", text }),
@@ -157,25 +167,52 @@ impl Agent {
         &self,
         host: &dyn Host,
         prompt: &str,
-        frame: usize,
+        req: &PromptRequest,
         messages: &Mutex<Vec<BetaMessageParam>>,
         cancel: &AtomicBool,
     ) -> Result<String> {
-        let client = anthropic::Client::from_env().map_err(|e| {
-            anyhow!("no Anthropic credentials ({e}). Run `ant auth login`, or set ANTHROPIC_API_KEY, then restart the studio.")
-        })?;
+        let client = match host.api_key() {
+            Some(key) => anthropic::Client::new(key),
+            None => anthropic::Client::from_env(),
+        }
+        .map_err(|e| anyhow!("no Anthropic API key ({e}). Add your key in Settings."))?;
         let scene = host.scene_path();
         let dir = scene.parent().map(Path::to_path_buf).unwrap_or_default();
         let rel = scene.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         // The harness runs `codemap map` itself so the model starts with the scene's outline.
         let map = codemap(&["map", &rel], None, &dir).unwrap_or_else(|e| format!("(codemap map failed: {e:#})"));
         let meta = host.meta();
-        let user = format!(
-            "<scene file=\"{rel}\" folder=\"{}\">\n{}\n</scene>\n\n<code_map>\n{map}\n</code_map>\n\nThe user is looking at frame {frame} ({:.2} s).\n\n<request>\n{prompt}\n</request>",
+        let fps = meta["fps"].as_f64().unwrap_or(30.0);
+        let assets: Vec<String> = host
+            .assets()
+            .into_iter()
+            .take(300)
+            .map(|(kind, path, used)| format!("{kind}\t{path}{}", if used { "\t(used by the scene)" } else { "" }))
+            .collect();
+        let mut user = format!(
+            "<scene file=\"{rel}\" folder=\"{}\">\n{}\n</scene>\n\n<code_map>\n{map}\n</code_map>\n\n<assets note=\"paths are relative to the assets folder\">\n{}\n</assets>\n\nThe user is looking at frame {} ({:.2} s).",
             dir.display(),
             serde_json::to_string_pretty(&meta).unwrap_or_default(),
-            frame as f64 / meta["fps"].as_f64().unwrap_or(30.0),
+            if assets.is_empty() { "(none)".to_string() } else { assets.join("\n") },
+            req.frame,
+            req.frame as f64 / fps,
         );
+        if let Some([a, b]) = req.range {
+            let (a, b) = (a.min(b), a.max(b));
+            user.push_str(&format!(
+                "\n\n<part from_frame=\"{a}\" to_frame=\"{b}\" from_seconds=\"{:.2}\" to_seconds=\"{:.2}\">\nThe user selected this part of the video. Change only what happens between these frames. Every frame outside the part must render exactly as before, so guard the change with the frame time (for example `ms >= {:.0} && ms <= {:.0}`) instead of editing shared code that other frames use. Look at frames inside the part to check the result, and at one frame just outside it to check nothing else changed.\n</part>",
+                a as f64 / fps,
+                b as f64 / fps,
+                a as f64 / fps * 1000.0,
+                (b + 1) as f64 / fps * 1000.0,
+            ));
+        }
+        if let Some(asset) = &req.asset {
+            user.push_str(&format!(
+                "\n\n<asset path=\"{asset}\">\nThe request is about this asset. Change how the scene uses it (position, size, rotation, timing, colours; for 3D models also per-part colour, offset, rotation or hiding via `parts`), or point the scene at another asset from the list. You cannot create new image, sound or model files: if the request needs one, say which file the user should add.\n</asset>"
+            ));
+        }
+        user.push_str(&format!("\n\n<request>\n{prompt}\n</request>"));
         messages.lock().unwrap().push(BetaMessageParam::user(user));
 
         let mut last_text = String::new();
@@ -264,7 +301,7 @@ fn api_error(e: anthropic::CallError) -> anyhow::Error {
     let auth = matches!(&e, anthropic::CallError::Api(api) if api.kind() == anthropic::ApiErrorKind::Authentication);
     let msg = e.to_string();
     if auth || msg.contains("credential") {
-        anyhow!("Anthropic API: {msg}\n\nSign in with `ant auth login`, or set ANTHROPIC_API_KEY, then restart the studio.")
+        anyhow!("Anthropic API: {msg}\n\nCheck your Anthropic API key in Settings.")
     } else {
         anyhow!("Anthropic API: {msg}")
     }
