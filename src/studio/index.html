@@ -225,6 +225,33 @@
   .plan .file .st { font-size: 12px; color: var(--muted); flex: none; }
   .plan .file .st.ok { color: var(--ok); }
   .plan .file button { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
+  /* planning board: replaces the empty preview while the plan is being made */
+  .planboard { position: absolute; inset: 0; overflow: auto; padding: 40px 32px; }
+  .pb-inner { max-width: 680px; margin: 0 auto; display: grid; gap: 22px; }
+  .pb-eyebrow { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  .pb-brief { margin: 6px 0 0; font-size: 20px; line-height: 1.35; font-weight: 600; text-wrap: pretty; }
+  .pb-status { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 13px; min-height: 20px; }
+  .pb-status .dim { color: var(--faint); font-variant-numeric: tabular-nums; }
+  .pb-notes { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; color: var(--muted); line-height: 1.55; white-space: pre-wrap; }
+  .pb-sec h3 { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; }
+  .pb-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; counter-reset: st; }
+  .pb-steps li { counter-increment: st; display: flex; gap: 12px; align-items: center; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 14px; }
+  .pb-steps li::before { content: counter(st); width: 24px; height: 24px; flex: none; border-radius: 50%; background: var(--panel-3); color: var(--muted); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+  .pb-steps li.ghost { height: 50px; background: linear-gradient(90deg, var(--panel) 0%, var(--panel-2) 50%, var(--panel) 100%); background-size: 200% 100%; animation: shimmer 1.4s linear infinite; }
+  .pb-steps li.ghost::before { content: ""; }
+  @keyframes shimmer { to { background-position: -200% 0; } }
+  .pb-files { display: grid; gap: 8px; }
+  .pb-files .file { display: flex; align-items: center; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px 10px 14px; }
+  .pb-files .file .nm { flex: 1; min-width: 0; display: grid; }
+  .pb-files .file .nm b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pb-files .file .nm small { color: var(--faint); }
+  .pb-files .st { font-size: 12px; color: var(--muted); }
+  .pb-files .st.ok { color: var(--ok); }
+  .pb-none { color: var(--faint); }
+  .pb-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding-bottom: 12px; }
+  .pb-actions span { color: var(--faint); }
+  .editor.planning .transport, .editor.planning .frame-wrap, .editor.planning .empty,
+  .editor.planning .busy-pill, .editor.planning .error-box, .editor.planning #aiPlan, .editor.planning #aiBuild { display: none !important; }
   .progress { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 12.5px; min-height: 20px; }
   .progress .dim { color: var(--faint); font-variant-numeric: tabular-nums; }
   details.step.result { color: var(--faint); padding-left: 14px; }
@@ -361,6 +388,16 @@
       <div class="safe" id="safe"><div class="zone" id="safeZone"></div></div>
     </div>
     <div class="empty" id="empty">Loading…</div>
+    <div class="planboard" id="planBoard" hidden>
+      <div class="pb-inner">
+        <div><div class="pb-eyebrow">Planning</div><h2 class="pb-brief" id="pbBrief"></h2></div>
+        <div class="pb-status" id="pbStatus"></div>
+        <div class="pb-notes" id="pbNotes" hidden></div>
+        <div class="pb-sec"><h3><span>Steps</span><span id="pbCount"></span></h3><ol class="pb-steps" id="pbSteps"></ol></div>
+        <div class="pb-sec" id="pbFilesSec"><h3><span>Files</span><span id="pbReady"></span></h3><div class="pb-files" id="pbFiles"></div></div>
+        <div class="pb-actions" id="pbActions" hidden><button class="primary" id="pbBuild">Build the video</button><span>Or type changes in the chat.</span></div>
+      </div>
+    </div>
     <div class="error-box" id="errorBox">
       <h3>This version doesn't load</h3>
       <pre id="errorText"></pre>
@@ -698,11 +735,16 @@ async function showEditor(id) {
     // New project with a description: the AI starts with a plan and a draft.
     const about = state.kickoff.about;
     state.kickoff = null;
+    sessionStorage.setItem(PLAN_KEY(id), about);
+    state.ai.note = "";
+    state.ai.planSteps = [];
+    renderBoard();
     try { await postJson("/api/ai", { prompt: about, frame: 0, kickoff: true }); } catch (err) { $("aiHint").className = "hint err"; $("aiHint").textContent = err.message; }
   }
   pollAi();
   clearTimeout(state.pollTimer);
   poll();
+  renderBoard();
 }
 function leaveEditor() {
   pause();
@@ -1297,7 +1339,11 @@ function addAiEntry(en) {
     $("aiLog").scrollTop = $("aiLog").scrollHeight;
     return;
   }
-  else { div.className = `msg ${en.kind === "done" ? "assistant" : en.kind}`; div.textContent = en.text; }
+  else {
+    div.className = `msg ${en.kind === "done" ? "assistant" : en.kind}`;
+    div.textContent = en.text;
+    if (en.kind !== "user" && en.kind !== "error") state.ai.note = en.text;
+  }
   $("aiLog").appendChild(div);
   $("aiLog").scrollTop = $("aiLog").scrollHeight;
 }
@@ -1313,6 +1359,7 @@ function aiUi() {
   hint.textContent = "Enter to send · Shift+Enter for a new line";
   $("aiProgress").hidden = !running;
   if (running) renderProgress(state.ai.live);
+  renderBoard();
 }
 async function pollAi() {
   clearTimeout(state.ai.timer);
@@ -1336,6 +1383,9 @@ function clearAiLog() {
   [...$("aiLog").children].forEach((c) => { if (c.id !== "aiIntro") c.remove(); });
   $("aiIntro").hidden = false;
   state.ai.since = 0;
+  state.ai.note = "";
+  state.ai.planSteps = [];
+  state.ai.planAssets = [];
   renderPlan([]);
 }
 async function resetAi() {
@@ -1351,7 +1401,7 @@ function showQueued() {
 // "Add" on a planned file: pick it and save it under the name the scene loads.
 const ACCEPT = { model: ".glb,.gltf,.obj,.stl", image: ".png,.jpg,.jpeg,.webp,.svg", video: ".mp4,.webm,.mov", audio: ".mp3,.wav,.ogg,.m4a", font: ".ttf,.otf,.woff2" };
 let planTarget = null;
-$("aiPlan").addEventListener("click", (e) => {
+document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-add]");
   if (!b) return;
   planTarget = b.dataset.add;
@@ -1373,6 +1423,7 @@ $("planFile").onchange = async (e) => {
   } catch (err) { alert(err.message); }
 };
 $("aiBuild").onclick = () => {
+  stopPlanning();
   $("aiPrompt").value = "The plan looks good. Build it step by step.";
   $("aiBuild").hidden = true;
   $("aiForm").requestSubmit();
@@ -1427,7 +1478,7 @@ $("aiStop").onclick = async () => {
   $("aiProgress").innerHTML = '<span class="spin"></span>Stopping…';
   await fetch("/api/ai/stop", { method: "POST" }).catch(() => {});
 };
-$("aiReset").onclick = () => resetAi();
+$("aiReset").onclick = () => { stopPlanning(); resetAi(); };
 
 /* ---- plan + live progress ---- */
 const TOOL_WORDS = {
@@ -1436,7 +1487,7 @@ const TOOL_WORDS = {
   read_file: "Reading a file", check_scene: "Checking the scene", view_frame: "Looking at a frame",
 };
 function renderProgress(l) {
-  const box = $("aiProgress");
+  const box = { set innerHTML(h) { $("aiProgress").innerHTML = h; $("pbStatus").innerHTML = h; } };
   if (!l) { box.innerHTML = '<span class="spin"></span>Starting…'; return; }
   const tool = TOOL_WORDS[l.tool] || l.tool;
   const what = {
@@ -1449,7 +1500,43 @@ function renderProgress(l) {
   const size = l.chars > 400 ? ` · ${l.chars >= 10000 ? Math.round(l.chars / 1000) : (l.chars / 1000).toFixed(1)}k characters` : "";
   box.innerHTML = `<span class="spin"></span><span>${esc(what)}</span><span class="dim">Step ${l.step}${size} · ${l.secs}s</span>`;
 }
+function planFilesHtml() {
+  const have = new Set((state.assets || []).map((a) => a.path));
+  return (state.ai.planAssets || []).map((f) => {
+    const st = have.has(f.path) ? '<span class="st ok">In project</span>'
+      : `<button class="secondary" data-add="${esc(f.path)}" data-kind="${esc(f.kind)}">Add${f.required ? "" : " (optional)"}</button>`;
+    return `<div class="file"><span class="nm"><b title="${esc(f.path)}">${esc(f.path.replace(/^.*\//, ""))}</b><small>${esc(KIND_ONE[f.kind] || f.kind)}${f.purpose ? " · " + esc(f.purpose) : ""}</small></span>${st}</div>`;
+  }).join("");
+}
+/* ---- planning mode: the stage shows the plan instead of an empty preview ---- */
+const PLAN_KEY = (id) => `gr-planning:${id}`;
+function isPlanning() { return !!state.project && !!sessionStorage.getItem(PLAN_KEY(state.project)); }
+function stopPlanning() { if (state.project) sessionStorage.removeItem(PLAN_KEY(state.project)); renderBoard(); }
+function renderBoard() {
+  const steps = state.ai.planSteps || [];
+  // Planning ends once any step has started.
+  if (isPlanning() && steps.some((s) => s.status !== "pending")) sessionStorage.removeItem(PLAN_KEY(state.project));
+  const on = isPlanning();
+  $("editor").classList.toggle("planning", on);
+  $("planBoard").hidden = !on;
+  $("renderBtn").hidden = on || state.view !== "editor";
+  if (!on) return;
+  $("pbBrief").textContent = sessionStorage.getItem(PLAN_KEY(state.project));
+  $("pbStatus").hidden = !state.ai.running;
+  $("pbNotes").hidden = state.ai.running || !state.ai.note;
+  $("pbNotes").textContent = state.ai.note || "";
+  $("pbCount").textContent = steps.length ? `${steps.length} steps` : "";
+  $("pbSteps").innerHTML = steps.length ? steps.map((s) => `<li>${esc(s.title)}</li>`).join("") : '<li class="ghost"></li><li class="ghost"></li><li class="ghost"></li>';
+  const files = planFilesHtml();
+  const have = new Set((state.assets || []).map((a) => a.path));
+  $("pbFilesSec").hidden = !steps.length;
+  $("pbFiles").innerHTML = files || '<div class="pb-none">No files needed: everything is drawn in code.</div>';
+  $("pbReady").textContent = files ? `${(state.ai.planAssets || []).filter((f) => have.has(f.path)).length} of ${state.ai.planAssets.length} ready` : "";
+  $("pbActions").hidden = state.ai.running || !steps.length;
+}
+$("pbBuild").onclick = () => $("aiBuild").click();
 function renderPlan(steps) {
+  renderBoard();
   const box = $("aiPlan");
   // A proposed plan nothing has started on yet: offer to go ahead (or the user types changes).
   $("aiBuild").hidden = state.ai.running || !steps.length || steps.some((s) => s.status !== "pending");
@@ -1458,12 +1545,7 @@ function renderPlan(steps) {
   box.hidden = false;
   $("aiIntro").hidden = true;
   const have = new Set((state.assets || []).map((a) => a.path));
-  const files = (state.ai.planAssets || []).map((f) => {
-    const ok = have.has(f.path);
-    const st = ok ? '<span class="st ok">In project</span>'
-      : `<button class="secondary" data-add="${esc(f.path)}" data-kind="${esc(f.kind)}">Add${f.required ? "" : " (optional)"}</button>`;
-    return `<div class="file"><span class="nm"><b title="${esc(f.path)}">${esc(f.path.replace(/^.*\//, ""))}</b><small>${esc(KIND_ONE[f.kind] || f.kind)}${f.purpose ? " · " + esc(f.purpose) : ""}</small></span>${st}</div>`;
-  }).join("");
+  const files = planFilesHtml();
   box.innerHTML = `<h3><span>Plan</span><span>${done} of ${steps.length}</span></h3><ol>${steps.map((s) => `<li class="${s.status}"><i></i><span>${esc(s.title)}</span></li>`).join("")}</ol>` +
     (files ? `<div class="files"><h3><span>Files</span><span>${(state.ai.planAssets || []).filter((f) => have.has(f.path)).length} of ${state.ai.planAssets.length} ready</span></h3>${files}</div>` : "");
 }
