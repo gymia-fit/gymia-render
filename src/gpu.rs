@@ -81,7 +81,6 @@ struct Targets {
     out: wgpu::Texture,
     out_view: wgpu::TextureView,
     readback: wgpu::Buffer,
-    padded_row: u32,
 }
 
 pub struct Gpu {
@@ -446,7 +445,6 @@ impl Gpu {
                 out_view: out.create_view(&Default::default()),
                 out,
                 readback,
-                padded_row,
             });
         }
     }
@@ -476,6 +474,13 @@ impl Gpu {
         if scene.tris.is_empty() {
             return Pixmap::new(dev_w, dev_h).ok_or_else(|| anyhow!("model size"));
         }
+        let t0 = std::time::Instant::now();
+        // Shade only the model's screen box; everything else stays the clear colour.
+        let [cx0, cy0, cx1, cy1] = p.crop().unwrap_or([0, 0, dev_w, dev_h]);
+        if cx1 <= cx0 || cy1 <= cy0 {
+            return Pixmap::new(dev_w, dev_h).ok_or_else(|| anyhow!("model size"));
+        }
+        let (cw, ch) = (cx1 - cx0, cy1 - cy0);
         let env_views = self.env_views(&p.env)?;
         self.ensure_targets(dev_w, dev_h, ss);
 
@@ -649,6 +654,7 @@ impl Gpu {
                 }),
                 ..Default::default()
             });
+            rp.set_scissor_rect(cx0 * ss, cy0 * ss, cw * ss, ch * ss);
             rp.set_pipeline(&this.gbuf_pipe);
             rp.set_bind_group(0, &bg, &[]);
             rp.set_vertex_buffer(0, vbuf.slice(..));
@@ -680,6 +686,7 @@ impl Gpu {
                 })],
                 ..Default::default()
             });
+            rp.set_scissor_rect(cx0 * ss, cy0 * ss, cw * ss, ch * ss);
             rp.set_pipeline(&this.light_pipe);
             rp.set_bind_group(0, &bg, &[]);
             rp.draw(0..3, 0..1);
@@ -704,16 +711,20 @@ impl Gpu {
                 })],
                 ..Default::default()
             });
+            rp.set_scissor_rect(cx0, cy0, cw, ch);
             rp.set_pipeline(&this.down_pipe);
             rp.set_bind_group(0, &bg, &[]);
             rp.draw(0..3, 0..1);
         }
+        let crop_row = (cw * 4).div_ceil(256) * 256;
         enc.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &t.out, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyBufferInfo { buffer: &t.readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(t.padded_row), rows_per_image: Some(dev_h) } },
-            wgpu::Extent3d { width: dev_w, height: dev_h, depth_or_array_layers: 1 },
+            wgpu::TexelCopyTextureInfo { texture: &t.out, mip_level: 0, origin: wgpu::Origin3d { x: cx0, y: cy0, z: 0 }, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &t.readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(crop_row), rows_per_image: Some(ch) } },
+            wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
         );
         this.queue.submit([enc.finish()]);
+        crate::render::prof("3d:encode+submit", t0);
+        let t1 = std::time::Instant::now();
 
         let (tx, rx) = std::sync::mpsc::channel();
         t.readback.map_async(wgpu::MapMode::Read, .., move |r| {
@@ -721,13 +732,15 @@ impl Gpu {
         });
         d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("poll: {e}"))?;
         rx.recv().map_err(|_| anyhow!("map callback dropped"))?.map_err(|e| anyhow!("map: {e}"))?;
+        crate::render::prof("3d:gpu-run+wait", t1);
         let mut px = vec![0u8; (dev_w * dev_h * 4) as usize];
         {
             let data = t.readback.get_mapped_range(..).map_err(|e| anyhow!("{e:?}"))?;
-            let row = (dev_w * 4) as usize;
-            for y in 0..dev_h as usize {
-                let src = y * t.padded_row as usize;
-                px[y * row..(y + 1) * row].copy_from_slice(&data[src..src + row]);
+            let (row, crow) = ((dev_w * 4) as usize, (cw * 4) as usize);
+            for y in 0..ch as usize {
+                let src = y * crop_row as usize;
+                let dst = (cy0 as usize + y) * row + cx0 as usize * 4;
+                px[dst..dst + crow].copy_from_slice(&data[src..src + crow]);
             }
         }
         t.readback.unmap();

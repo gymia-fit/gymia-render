@@ -837,6 +837,12 @@ fn paint_text(ctx: &mut Ctx, t: Transform, tx: &Text, laid: &Laid, box_w: f32, o
     glyphs_into(ctx, t, tx, laid, box_w, op, None);
 }
 
+/// Record a timing under `key` when GR_PROF is set.
+pub fn prof(key: &str, since: std::time::Instant) {
+    if dbg().prof {
+        PROF.lock().unwrap().entry(key.to_string()).or_default().push(since.elapsed().as_secs_f64() * 1000.0);
+    }
+}
 pub static PROF: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap<String, Vec<f64>>>> = std::sync::LazyLock::new(Default::default);
 
 /// Frame `idx` drawn at `scale` (0 < scale <= 1) of the spec size, for fast previews.
