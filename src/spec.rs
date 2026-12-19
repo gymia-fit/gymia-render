@@ -176,6 +176,8 @@ pub struct Shadow {
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Node {
     Group(Group),
+    Camera(Camera),
+    Particles(Particles),
     Rect(Rect),
     Image(Image),
     Svg(Svg),
@@ -374,7 +376,161 @@ pub struct Group {
     pub oy: f32,
     #[serde(default)]
     pub clip: Option<Clip>,
+    /// Names a top-level group as a layer of the scene ("Sky", "Castle"): the studio lists
+    /// layers, shows one alone or hides it, and lets the AI change one layer only.
+    #[serde(default)]
+    pub layer: Option<String>,
+    /// Multiplane depth in px behind the screen plane (negative: in front of it). A group
+    /// with a depth is seen through the frame's camera: parallax, depth of field and fog.
+    /// At rest (camera at 0,0,0) it looks exactly as drawn.
+    #[serde(default)]
+    pub depth: Option<f32>,
+    /// Light on this layer: 1 as drawn, below 1 darker, above 1 brighter.
+    #[serde(default)]
+    pub light: Option<f32>,
+    /// Colour the light tints the layer with (multiply), e.g. "#9fb4ff" for moonlight.
+    #[serde(default)]
+    pub light_color: Option<String>,
     pub children: Vec<Node>,
+}
+
+/// A particle emitter. Stateless: every particle's path is a closed-form function of
+/// `time`, so any frame renders on its own (scrubbing, parallel rendering).
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Particles {
+    #[serde(flatten)]
+    pub fx: Fx,
+    /// Seconds since the emitter started (the scene passes its clock, e.g. ms / 1000).
+    pub time: f32,
+    #[serde(default)]
+    pub seed: u32,
+    /// Emitter centre.
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    /// Spawn area: "point", "rect" (w x h), "circle" (radius w/2), "line" (w wide, rotated by `angle`).
+    #[serde(default)]
+    pub shape: Option<String>,
+    #[serde(default)]
+    pub w: f32,
+    #[serde(default)]
+    pub h: f32,
+    /// Particles per second (continuous), and/or `burst` particles all at time 0.
+    #[serde(default)]
+    pub rate: f32,
+    #[serde(default)]
+    pub burst: u32,
+    /// Stop spawning after this many seconds (particles alive keep going).
+    #[serde(default)]
+    pub duration: Option<f32>,
+    /// Seconds each particle lives (min, max).
+    #[serde(default = "life_default")]
+    pub life: [f32; 2],
+    /// Start speed px/s (min, max), direction in degrees (0 = right, 90 = down) and spread.
+    #[serde(default)]
+    pub speed: [f32; 2],
+    #[serde(default)]
+    pub angle: f32,
+    #[serde(default = "spread_default")]
+    pub spread: f32,
+    /// Acceleration px/s^2 (e.g. [0, 600] falls, [0, -40] rises).
+    #[serde(default)]
+    pub gravity: [f32; 2],
+    /// Air drag per second (0 = none, 2 = slows quickly).
+    #[serde(default)]
+    pub drag: f32,
+    /// Constant wind px/s added to every particle.
+    #[serde(default)]
+    pub wind: [f32; 2],
+    /// Wandering: amplitude px and frequency Hz of a smooth per-particle wobble.
+    #[serde(default)]
+    pub turbulence: f32,
+    #[serde(default = "turb_freq")]
+    pub turbulence_freq: f32,
+    /// Size px at birth and death (min, max picked per particle at birth, scaled by `size_end` ratio).
+    #[serde(default = "size_default")]
+    pub size: [f32; 2],
+    /// Size at death as a multiple of the birth size.
+    #[serde(default = "onef")]
+    pub size_end: f32,
+    /// Colours over life (evenly spaced stops), e.g. ["#fff6d8", "#ff9a3c", "#5a1a00"].
+    #[serde(default)]
+    pub colors: Vec<String>,
+    /// Opacity fade in / out as fractions of life.
+    #[serde(default = "fade_in")]
+    pub fade_in: f32,
+    #[serde(default = "fade_out")]
+    pub fade_out: f32,
+    /// Spin in deg/s (min, max); matters for "square" and "spark".
+    #[serde(default)]
+    pub spin: [f32; 2],
+    /// Look: "dot" (hard circle), "soft" (glowing falloff), "square", "spark" (streak along motion).
+    #[serde(default)]
+    pub sprite: Option<String>,
+    /// Streak length for "spark", in seconds of motion.
+    #[serde(default = "streak_default")]
+    pub streak: f32,
+    /// "add" makes overlaps glow (fire, magic, sparks); default normal.
+    #[serde(default)]
+    pub blend: Option<String>,
+}
+fn life_default() -> [f32; 2] {
+    [1.0, 2.0]
+}
+fn spread_default() -> f32 {
+    360.0
+}
+fn turb_freq() -> f32 {
+    0.5
+}
+fn size_default() -> [f32; 2] {
+    [4.0, 8.0]
+}
+fn fade_in() -> f32 {
+    0.1
+}
+fn fade_out() -> f32 {
+    0.3
+}
+fn streak_default() -> f32 {
+    0.05
+}
+
+/// The multiplane camera for one frame: put it first in the frame's node list. Layers
+/// (groups with a `depth`) are projected through it; everything else stays in screen space.
+#[derive(Deserialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Camera {
+    /// Pan in px at the screen plane (layers further back move less).
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    /// Dolly in px toward the scene: near layers grow faster than far ones.
+    #[serde(default)]
+    pub z: f32,
+    /// Lens zoom (all layers scale alike; no parallax).
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    /// Roll in degrees.
+    #[serde(default)]
+    pub roll: f32,
+    /// Depth that is in focus (px, same scale as layer depth).
+    #[serde(default)]
+    pub focus: f32,
+    /// Depth of field strength: blur in px for a layer 1000 px from the focus depth. 0 = all sharp.
+    #[serde(default)]
+    pub aperture: f32,
+    /// Atmospheric fog: layers fade toward `fog_color` with depth.
+    #[serde(default)]
+    pub fog_color: Option<String>,
+    /// Fog per 1000 px of depth beyond `fog_start` (0.3 = gentle haze, 1.5 = thick).
+    #[serde(default)]
+    pub fog: f32,
+    #[serde(default)]
+    pub fog_start: f32,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -608,7 +764,8 @@ impl Node {
             Node::Text(n) => Some(&n.fx),
             Node::Video(n) => Some(&n.fx),
             Node::Model(n) => Some(&n.fx),
-            Node::Use { .. } => None,
+            Node::Use { .. } | Node::Camera(_) => None,
+            Node::Particles(p) => Some(&p.fx),
         }
     }
 }

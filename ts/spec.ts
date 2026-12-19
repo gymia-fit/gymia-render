@@ -21,7 +21,66 @@ export interface Border { w: number; color: string }
 export interface Fx { /** position:absolute inside a box (x,y,anchor vs its border box) */ abs?: boolean; tx?: number; ty?: number; scale?: number; rot?: number; origin?: [number, number]; opacity?: number }
 type Quad = [number, number, number, number];
 
-export interface GroupNode extends Fx { t: "group"; ox?: number; oy?: number; clip?: { x: number; y: number; w: number; h: number; r?: number }; children: Node[] }
+export interface GroupNode extends Fx {
+  t: "group"; ox?: number; oy?: number; clip?: { x: number; y: number; w: number; h: number; r?: number }; children: Node[];
+  /** Names a top-level group as a layer ("Sky", "Castle"): the studio lists, hides and edits layers one at a time. */
+  layer?: string;
+  /** Multiplane depth in px behind the screen plane (negative = in front). Seen through the frame's camera:
+   *  parallax, depth of field, fog. With the camera at rest the plane looks exactly as drawn. */
+  depth?: number;
+  /** Light on this plane: 1 = as drawn, 0.6 = in shadow, 1.2 = lit. */
+  light?: number;
+  /** Colour of that light (multiply), e.g. "#c9d6ff" cold moonlight, "#ffd8a8" warm lamp. */
+  lightColor?: string;
+}
+/** Particle emitter. Stateless: pass the scene clock in `time` (seconds since the emitter started; negative =
+ *  not started) and every particle's path is computed from it, so any frame renders on its own. Put it inside a
+ *  layer group with `depth` to get parallax/DOF. Not inside `box` (flex) nodes. */
+export interface ParticlesNode extends Fx {
+  t: "particles";
+  time: number; seed?: number;
+  /** Emitter centre; spawn area: point | rect (w x h) | circle (diameter w) | line (w long, across `angle`). */
+  x?: number; y?: number; shape?: "point" | "rect" | "circle" | "line"; w?: number; h?: number;
+  /** Particles per second, and/or a burst of N at time 0. `duration` stops spawning after N s. */
+  rate?: number; burst?: number; duration?: number;
+  /** Lifetime seconds [min, max]. */
+  life?: [number, number];
+  /** Launch speed px/s [min, max], direction deg (0 right, 90 down, -90 up), spread deg (360 = all directions). */
+  speed?: [number, number]; angle?: number; spread?: number;
+  /** Forces: gravity px/s² [x, y], drag per s (gives terminal velocity gravity/drag), constant wind px/s. */
+  gravity?: [number, number]; drag?: number; wind?: [number, number];
+  /** Smooth wandering: amplitude px and frequency Hz (smoke 40/0.4, embers 40/0.8, flames 14/2.5). */
+  turbulence?: number; turbulenceFreq?: number;
+  /** Birth size px [min, max]; size at death as a multiple (0.2 shrinks, 3 grows like smoke). */
+  size?: [number, number]; sizeEnd?: number;
+  /** Colour stops over life, any CSS colour incl. rgba alpha. */
+  colors?: string[];
+  /** Fade in/out as fractions of life. */
+  fadeIn?: number; fadeOut?: number;
+  /** Spin deg/s [min, max]. */
+  spin?: [number, number];
+  /** dot (hard), soft (glowing falloff: flames, smoke, bokeh, snow), square (confetti), spark (streak along motion). */
+  sprite?: "dot" | "soft" | "square" | "spark"; streak?: number;
+  /** "add" = overlaps glow (fire, magic, sparks, light). */
+  blend?: "normal" | "add";
+}
+/** Multiplane camera for one frame: put it FIRST in the frame. Planes (groups with `depth`) are projected
+ *  through it (perspective distance 1000 px); nodes without depth stay in screen space (titles, UI). */
+export interface CameraNode {
+  t: "camera";
+  /** Pan in px at the screen plane; far planes move less (parallax). */
+  x?: number; y?: number;
+  /** Dolly toward the scene in px: near planes grow faster than far ones. A plane at depth d is passed when z > 1000 + d. */
+  z?: number;
+  /** Lens zoom: every plane scales alike, no parallax. */
+  zoom?: number;
+  /** Roll in degrees. */
+  roll?: number;
+  /** Depth in focus, and blur in px for a plane 1000 px away from it (0 = all sharp; 2-6 is cinematic). */
+  focus?: number; aperture?: number;
+  /** Atmospheric perspective: planes fade toward fogColor with depth. fog = amount per 1000 px past fogStart (0.1 haze, 1 thick). */
+  fogColor?: string; fog?: number; fogStart?: number;
+}
 export interface RectNode extends Fx { t: "rect"; x?: number; y?: number; w: number; h: number; r?: number | Quad; fill?: Paint; border?: Border; shadows?: Shadow[] }
 export interface ImageNode extends Fx { t: "image"; src: string; x?: number; y?: number; w: number; h: number; r?: number; margin?: Quad }
 export interface SvgNode extends Fx { t: "svg"; svg?: string; src?: string; x?: number; y?: number; w: number; h: number; margin?: Quad }
@@ -84,7 +143,7 @@ export interface ModelNode extends Fx {
   margin?: Quad;
 }
 export interface UseNode { t: "use"; id: string }
-export type Node = GroupNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
+export type Node = GroupNode | CameraNode | ParticlesNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
 
 export interface AudioTrack { src: string; atMs?: number; volume?: number; envelope?: [number, number][]; trimMs?: number }
 /** `encoder`: "x264" (default), "auto" (first working hardware encoder), "nvenc", "amf", "qsv", "mf" or an ffmpeg encoder name. */

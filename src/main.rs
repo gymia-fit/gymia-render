@@ -15,6 +15,7 @@ mod encoder;
 mod gpu;
 mod ibl;
 mod model;
+mod particles;
 mod prefix;
 mod raster;
 mod render;

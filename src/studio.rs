@@ -9,7 +9,7 @@
 //! spec JSON to stdout; a script that prints nothing may instead write
 //! `<scene name>.json` next to itself.
 
-use crate::{raster, render, spec::Spec, video};
+use crate::{raster, render, spec::{Node, Spec}, video};
 use anyhow::{anyhow, bail, Context, Result};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -182,6 +182,46 @@ struct Loaded {
     assets: PathBuf,
     version: u64,
     load_ms: f64,
+    /// Named layers: (name, first frame, last frame), in drawing order.
+    layers: Vec<(String, usize, usize)>,
+}
+
+/// The layer a root node belongs to, if it is a named group.
+fn layer_of(n: &Node) -> Option<&str> {
+    match n {
+        Node::Group(g) => g.layer.as_deref(),
+        _ => None,
+    }
+}
+
+/// Every named layer with the frames it appears in, ordered by where it is drawn.
+fn find_layers(spec: &Spec) -> Vec<(String, usize, usize)> {
+    let mut out: Vec<(String, usize, usize, usize)> = vec![]; // name, first, last, draw position
+    for (f, nodes) in spec.frames.iter().enumerate() {
+        for (i, n) in nodes.iter().enumerate() {
+            let Some(name) = layer_of(n) else { continue };
+            match out.iter_mut().find(|l| l.0 == name) {
+                Some(l) => l.2 = f,
+                None => out.push((name.to_string(), f, f, i)),
+            }
+        }
+    }
+    out.sort_by_key(|l| l.3);
+    out.into_iter().map(|(n, a, b, _)| (n, a, b)).collect()
+}
+
+/// The root nodes of a frame with layers left out: `solo` keeps only that layer,
+/// `hide` drops the named ones. Nodes outside any layer stay unless `solo` is set.
+fn filter_layers(nodes: &[Node], solo: Option<&str>, hide: &[String]) -> Vec<Node> {
+    nodes
+        .iter()
+        .filter(|n| matches!(n, Node::Camera(_)) || match (solo, layer_of(n)) {
+            (Some(s), l) => l == Some(s),
+            (None, Some(l)) => !hide.iter().any(|h| h == l),
+            (None, None) => true,
+        })
+        .cloned()
+        .collect()
 }
 
 #[derive(Default)]
@@ -534,7 +574,8 @@ impl Studio {
         let version = self.version.fetch_add(1, Ordering::SeqCst) + 1;
         let load_ms = t.elapsed().as_secs_f64() * 1000.0;
         eprintln!("loaded {} frames in {load_ms:.0} ms (v{version})", spec.frames.len());
-        *self.current.write().unwrap() = Some(Loaded { spec: Arc::new(spec), raw: Arc::new(raw), assets, version, load_ms });
+        let layers = find_layers(&spec);
+        *self.current.write().unwrap() = Some(Loaded { spec: Arc::new(spec), raw: Arc::new(raw), assets, version, load_ms, layers });
         *self.error.write().unwrap() = None;
     }
 
@@ -901,6 +942,7 @@ impl Studio {
                 "background": l.spec.background,
                 "audioTracks": l.spec.audio.len(),
                 "loadMs": l.load_ms,
+                "layers": l.layers.iter().map(|(n, a, b)| serde_json::json!({ "name": n, "from": a, "to": b })).collect::<Vec<_>>(),
                 "reloading": self.reloading.load(Ordering::SeqCst),
                 "error": error,
             }),
@@ -927,6 +969,21 @@ impl Studio {
         let f: usize = query_num(q, "f").unwrap_or(0);
         let t = Instant::now();
         let want: Option<u32> = query_num(q, "h");
+        // One layer alone, or some hidden: drawn fresh, not cached.
+        let solo = query_str(q, "solo").filter(|s| !s.is_empty());
+        let hide: Vec<String> = query_str(q, "hide").map(|h| h.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect()).unwrap_or_default();
+        if solo.is_some() || !hide.is_empty() {
+            let f = f.min(spec.frames.len() - 1);
+            video::prepare(f, f + 1)?;
+            let nodes = filter_layers(&spec.frames[f], solo.as_deref(), &hide);
+            let scene = render::Scene { defs: &spec.defs, w: spec.width, h: spec.height, prefix: None };
+            let scale = want.filter(|&h| h > 0 && h < spec.height).map(|h| h as f32 / spec.height as f32).unwrap_or(1.0);
+            let jpeg = jpeg(render::render_nodes_scaled(&spec, &scene, &nodes, scale), None)?;
+            return Ok(Response::from_data(jpeg)
+                .with_header(header("Content-Type", "image/jpeg"))
+                .with_header(header("Cache-Control", "no-store"))
+                .with_header(header("X-Spec-Version", &version.to_string())));
+        }
         let key = (f.min(spec.frames.len() - 1), want.unwrap_or(0));
         if let Some(hit) = self.frames.lock().unwrap().get(version, key) {
             return Ok(Response::from_data(hit.as_slice().to_vec())
@@ -1318,5 +1375,26 @@ mod tests {
         assert_eq!(query_num::<usize>(&q, "f"), Some(12));
         assert_eq!(query_num::<u32>(&q, "h"), Some(960));
         assert_eq!(query_num::<u32>(&q, "x"), None);
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::*;
+
+    #[test]
+    fn layers_are_found_and_filtered() {
+        let spec: Spec = serde_json::from_value(serde_json::json!({
+            "width": 10, "height": 10, "fps": 30,
+            "frames": [
+                [{ "t": "group", "layer": "Sky", "children": [] }, { "t": "rect", "x": 0, "y": 0, "w": 1, "h": 1, "fill": "#fff" }],
+                [{ "t": "group", "layer": "Sky", "children": [] }, { "t": "group", "layer": "Title", "children": [] }]
+            ]
+        }))
+        .unwrap();
+        assert_eq!(find_layers(&spec), vec![("Sky".to_string(), 0, 1), ("Title".to_string(), 1, 1)]);
+        assert_eq!(filter_layers(&spec.frames[1], Some("Title"), &[]).len(), 1);
+        assert_eq!(filter_layers(&spec.frames[0], None, &["Sky".to_string()]).len(), 1);
+        assert_eq!(filter_layers(&spec.frames[0], Some("Sky"), &[]).len(), 1);
     }
 }

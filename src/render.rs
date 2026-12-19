@@ -101,7 +101,7 @@ impl<'a> Scene<'a> {
             Node::Group(g) => L { w: 0.0, h: 0.0, kind: K::Group(g) },
             Node::Video(v) => L { w: v.w, h: v.h, kind: K::Video(v) },
             Node::Model(m) => L { w: m.w, h: m.h, kind: K::Model(m) },
-            Node::Use { .. } => L { w: 0.0, h: 0.0, kind: K::Empty },
+            Node::Use { .. } | Node::Camera(_) | Node::Particles(_) => L { w: 0.0, h: 0.0, kind: K::Empty },
         }
     }
 
@@ -246,6 +246,52 @@ impl<'a> Scene<'a> {
 pub struct Ctx<'c> {
     pub pm: &'c mut Pixmap,
     pub mask: Option<Mask>,
+    /// The frame's multiplane camera (set by a root `camera` node).
+    pub cam: Option<Camera>,
+}
+
+/// Distance from the camera to the screen plane, in px. Larger = flatter perspective.
+const CAM_DIST: f32 = 1000.0;
+
+/// How the camera sees a layer at `depth`: the transform in scene px, the blur sigma
+/// (scene px), and the fog amount 0..1. `None` when the layer is behind the camera.
+pub fn camera_view(cam: &Camera, depth: f32, w: f32, h: f32) -> Option<(Transform, f32, f32)> {
+    let dist = CAM_DIST + depth - cam.z;
+    if dist < 1.0 {
+        return None;
+    }
+    let zoom = cam.zoom.unwrap_or(1.0).max(0.01);
+    // Scaled so the layer looks as drawn when the camera is at rest.
+    let s = zoom * (CAM_DIST + depth) / dist;
+    let k = zoom * CAM_DIST / dist; // screen px per px of camera pan at this depth
+    let (cx, cy) = (w / 2.0, h / 2.0);
+    let t = Transform::from_translate(cx, cy)
+        .pre_concat(Transform::from_rotate(-cam.roll))
+        .pre_translate(-cam.x * k, -cam.y * k)
+        .pre_scale(s, s)
+        .pre_translate(-cx, -cy);
+    let blur = cam.aperture * (depth - cam.focus).abs() / 1000.0 * (CAM_DIST / dist).min(4.0);
+    let fog = if cam.fog > 0.0 && cam.fog_color.is_some() { 1.0 - (-cam.fog * (depth - cam.fog_start).max(0.0) / 1000.0).exp() } else { 0.0 };
+    Some((t, blur.min(60.0), fog.clamp(0.0, 1.0)))
+}
+
+/// Fog and light on a premultiplied layer, in place.
+fn grade_layer(pm: &mut Pixmap, fog: f32, fog_color: Option<Color>, light: f32, light_color: Option<Color>) {
+    let lc = light_color.map(|c| [c.red(), c.green(), c.blue()]).unwrap_or([1.0; 3]);
+    let mul = [lc[0] * light, lc[1] * light, lc[2] * light];
+    let fc = fog_color.map(|c| [c.red() * 255.0, c.green() * 255.0, c.blue() * 255.0]).unwrap_or([0.0; 3]);
+    for px in pm.data_mut().chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            continue;
+        }
+        let af = a as f32 / 255.0;
+        for c in 0..3 {
+            let v = px[c] as f32 * mul[c];
+            let v = v * (1.0 - fog) + fc[c] * af * fog;
+            px[c] = v.round().clamp(0.0, a as f32) as u8;
+        }
+    }
 }
 
 fn node_t(parent: Transform, x: f32, y: f32, w: f32, h: f32, fx: &Fx) -> Transform {
@@ -274,6 +320,49 @@ fn inflate(l: &L) -> f32 {
 impl<'a> Scene<'a> {
     pub fn paint_root(&self, n: &'a Node, ctx: &mut Ctx, parent: Transform, opacity: f32) {
         let n = self.resolve(n);
+        match n {
+            Node::Camera(c) => {
+                ctx.cam = Some(c.clone());
+                return;
+            }
+            Node::Particles(p) => return crate::particles::paint(p, ctx.pm, ctx.mask.as_ref(), parent, opacity),
+            Node::Group(g) if g.depth.is_some() || g.light.is_some() || g.light_color.is_some() => {
+                return self.paint_layer(n, g, ctx, parent, opacity);
+            }
+            _ => {}
+        }
+        self.paint_node(n, ctx, parent, opacity);
+    }
+
+    /// A multiplane layer: projected through the camera, then blurred, fogged and lit.
+    fn paint_layer(&self, n: &'a Node, g: &'a Group, ctx: &mut Ctx, parent: Transform, opacity: f32) {
+        let cam = ctx.cam.clone().unwrap_or_default();
+        let depth = g.depth.unwrap_or(0.0);
+        let Some((ct, blur, fog)) = camera_view(&cam, depth, self.w as f32, self.h as f32) else { return };
+        let t = parent.pre_concat(ct);
+        let device = (parent.sx * parent.sx + parent.ky * parent.ky).sqrt(); // output px per scene px
+        let sigma = blur * device;
+        let light = g.light.unwrap_or(1.0);
+        let fog_color = cam.fog_color.as_deref().map(parse_color);
+        let light_color = g.light_color.as_deref().map(parse_color);
+        let graded = fog > 0.002 || (light - 1.0).abs() > 0.002 || light_color.is_some();
+        if sigma < 0.3 && !graded {
+            return self.paint_node(n, ctx, t, opacity);
+        }
+        let Some(mut layer) = Pixmap::new(ctx.pm.width(), ctx.pm.height()) else { return };
+        {
+            let mut lc = Ctx { pm: &mut layer, mask: None, cam: None };
+            self.paint_node(n, &mut lc, t, 1.0);
+        }
+        raster::blur_pixmap(&mut layer, sigma);
+        if graded {
+            grade_layer(&mut layer, fog, fog_color, light, light_color);
+        }
+        let pp = PixmapPaint { opacity, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Nearest };
+        ctx.pm.draw_pixmap(0, 0, layer.as_ref(), &pp, Transform::identity(), ctx.mask.as_ref());
+    }
+
+    fn paint_node(&self, n: &'a Node, ctx: &mut Ctx, parent: Transform, opacity: f32) {
         let (avail, forced) = match n {
             Node::Box(b) => (b.w, None),
             Node::Text(t) => (t.w, t.w),
@@ -346,7 +435,7 @@ impl<'a> Scene<'a> {
             }
             let Some(mut layer) = Pixmap::new((ex - bx) as u32, (ey - by) as u32) else { return };
             {
-                let mut lc = Ctx { pm: &mut layer, mask: None };
+                let mut lc = Ctx { pm: &mut layer, mask: None, cam: None };
                 self.paint_content(l, &mut lc, t.post_translate(-bx as f32, -by as f32), 1.0);
             }
             let pp = PixmapPaint { opacity: op, blend_mode: BlendMode::SourceOver, quality: FilterQuality::Nearest };
@@ -379,7 +468,7 @@ impl<'a> Scene<'a> {
         if composite {
             let Some(mut layer) = Pixmap::new(ctx.pm.width(), ctx.pm.height()) else { return };
             {
-                let mut lc = Ctx { pm: &mut layer, mask: sub_mask.clone() };
+                let mut lc = Ctx { pm: &mut layer, mask: sub_mask.clone(), cam: ctx.cam.clone() };
                 for c in &g.children {
                     self.paint_root(c, &mut lc, t, 1.0);
                 }
@@ -823,7 +912,7 @@ fn paint_text(ctx: &mut Ctx, t: Transform, tx: &Text, laid: &Laid, box_w: f32, o
             let pw = (box_w + 2.0 * m).ceil() as u32;
             let ph = (laid.height() + 2.0 * m).ceil() as u32;
             let pm = raster::blurred(pw, ph, sh.blur / 2.0, parse_color(&sh.color), |pm| {
-                let mut c = Ctx { pm, mask: None };
+                let mut c = Ctx { pm, mask: None, cam: None };
                 glyphs_into(&mut c, Transform::from_translate(m, m), tx, laid, box_w, 1.0, Some(Color::WHITE));
             })
             .unwrap();
@@ -848,13 +937,18 @@ pub static PROF: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap
 /// Frame `idx` drawn at `scale` (0 < scale <= 1) of the spec size, for fast previews.
 /// Layout is unchanged; everything is drawn through one scale transform.
 pub fn render_frame_scaled(spec: &Spec, scene: &Scene, idx: usize, scale: f32) -> Pixmap {
+    render_nodes_scaled(spec, scene, &spec.frames[idx], scale)
+}
+
+/// Paint `nodes` (a frame, or part of one) at `scale` on the spec's background.
+pub fn render_nodes_scaled(spec: &Spec, scene: &Scene, nodes: &[Node], scale: f32) -> Pixmap {
     let w = ((spec.width as f32 * scale).round() as u32).max(1);
     let h = ((spec.height as f32 * scale).round() as u32).max(1);
     let mut pm = Pixmap::new(w, h).unwrap();
     pm.fill(parse_color(&spec.background));
-    let mut ctx = Ctx { pm: &mut pm, mask: None };
+    let mut ctx = Ctx { pm: &mut pm, mask: None, cam: None };
     let t = Transform::from_scale(w as f32 / spec.width as f32, h as f32 / spec.height as f32);
-    for n in &spec.frames[idx] {
+    for n in nodes {
         scene.paint_root(n, &mut ctx, t, 1.0);
     }
     pm
@@ -868,22 +962,64 @@ pub fn render_frame(spec: &Spec, scene: &Scene, idx: usize) -> Pixmap {
     };
     let (mut pm, done) = match &scene.prefix {
         Some(p) => p.start(idx, fresh, |pm, k| {
-            let mut ctx = Ctx { pm, mask: None };
+            let mut ctx = Ctx { pm, mask: None, cam: None };
             for n in &spec.frames[idx][..k] {
                 scene.paint_root(n, &mut ctx, Transform::identity(), 1.0);
             }
         }),
         None => (fresh(), 0),
     };
-    let mut ctx = Ctx { pm: &mut pm, mask: None };
+    // The camera may sit in the cached prefix: take it from the frame, not from painting.
+    let cam = spec.frames[idx].iter().find_map(|n| match n {
+        Node::Camera(c) => Some(c.clone()),
+        _ => None,
+    });
+    let mut ctx = Ctx { pm: &mut pm, mask: None, cam };
     let prof = dbg().prof;
     for (i, n) in spec.frames[idx].iter().enumerate().skip(done) {
         let t = std::time::Instant::now();
         scene.paint_root(n, &mut ctx, Transform::identity(), 1.0);
         if prof {
-            let kind = match n { Node::Group(_) => "group", Node::Rect(_) => "rect", Node::Box(_) => "box", Node::Text(_) => "text", Node::Image(_) => "image", Node::Svg(_) => "svg", Node::Video(_) => "video", Node::Model(_) => "model", Node::Use { .. } => "use" };
+            let kind = match n { Node::Group(_) => "group", Node::Rect(_) => "rect", Node::Box(_) => "box", Node::Text(_) => "text", Node::Image(_) => "image", Node::Svg(_) => "svg", Node::Video(_) => "video", Node::Model(_) => "model", Node::Use { .. } => "use", Node::Camera(_) => "camera", Node::Particles(_) => "particles" };
             PROF.lock().unwrap().entry(format!("{i}:{kind}")).or_default().push(t.elapsed().as_secs_f64() * 1000.0);
         }
     }
     pm
 }
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    fn apply(t: Transform, x: f32, y: f32) -> (f32, f32) {
+        let mut p = [resvg::tiny_skia::Point::from_xy(x, y)];
+        t.map_points(&mut p);
+        (p[0].x, p[0].y)
+    }
+
+    #[test]
+    fn at_rest_layers_look_as_drawn() {
+        let cam = Camera::default();
+        for depth in [0.0, 500.0, 5000.0] {
+            let (t, blur, fog) = camera_view(&cam, depth, 1080.0, 1920.0).unwrap();
+            let (x, y) = apply(t, 100.0, 200.0);
+            assert!((x - 100.0).abs() < 0.01 && (y - 200.0).abs() < 0.01, "depth {depth}: {x},{y}");
+            assert_eq!((blur, fog), (0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn far_layers_pan_less_and_blur_and_fog_with_distance() {
+        let cam = Camera { x: 100.0, aperture: 10.0, fog: 1.0, fog_color: Some("#888".into()), ..Default::default() };
+        let near = camera_view(&cam, 0.0, 1000.0, 1000.0).unwrap();
+        let far = camera_view(&cam, 4000.0, 1000.0, 1000.0).unwrap();
+        let shift = |v: &(Transform, f32, f32)| 500.0 - apply(v.0, 500.0, 500.0).0;
+        assert!((shift(&near) - 100.0).abs() < 0.01);
+        assert!((shift(&far) - 20.0).abs() < 0.01); // 1000 / (1000 + 4000)
+        assert!(far.1 > near.1 && far.2 > near.2);
+        assert_eq!(near.1, 0.0); // in focus at depth 0
+        // Dolly: past the camera is hidden.
+        assert!(camera_view(&Camera { z: 2000.0, ..Default::default() }, 500.0, 10.0, 10.0).is_none());
+    }
+}
+

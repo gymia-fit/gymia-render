@@ -129,6 +129,9 @@ pub struct PromptRequest {
     /// Images to use as the visual target (paths relative to the assets folder).
     #[serde(default)]
     references: Vec<String>,
+    /// Change only this layer of the scene (a group with this `layer` name).
+    #[serde(default)]
+    layer: Option<String>,
     /// The first request of a new project: propose a plan and a skeleton, then wait.
     #[serde(default)]
     kickoff: bool,
@@ -321,8 +324,13 @@ impl Agent {
                 "\n\n<asset path=\"{asset}\">\nThe request is about this asset. Change how the scene uses it (position, size, rotation, timing, colours; for 3D models also per-part colour, offset, rotation or hiding via `parts`), or point the scene at another asset from the list. You cannot create new image, sound or model files: if the request needs one, say which file the user should add.\n</asset>"
             ));
         }
+        if let Some(layer) = req.layer.as_deref().filter(|l| !l.trim().is_empty()) {
+            user.push_str(&format!(
+                "\n\n<layer name=\"{layer}\">\nThe request is about this layer only: the group with layer \"{layer}\" and the code that builds its children. Change only that code. Every other layer must stay exactly as it is: do not rewrite, reorder or restyle them, and do not rewrite the file. Use edit_code for small, targeted edits. Check the result with view_frame.\n</layer>"
+            ));
+        }
         if req.kickoff {
-            user.push_str("\n\n<new_project>\nThis project was just created; the request below is what the user wants the video to be. Do not build the whole video yet. In this turn:\n1. Call plan with 3 to 8 steps to build it, all pending, and the assets list: every file the video will use, existing ones and ones the user should add.\n2. write_file a short skeleton of the scene that loads: format, length, background, title text and timing, with a clearly named function per step left empty.\n3. Reply in a few short lines: what the video will show, its length and format, which existing assets it will use, and which files the user should add (models, images, music), if any. End by asking the user to approve or change the plan.\nThen stop. When the user approves, build the steps in order, marking each one active and done with plan.\n</new_project>");
+            user.push_str("\n\n<new_project>\nThis project was just created; the request below is what the user wants the video to be. Do not build the whole video yet. In this turn:\n1. Call plan with 3 to 8 steps to build it, all pending, and the assets list: every file the video will use, existing ones and ones the user should add.\n2. write_file a short skeleton of the scene that loads: format, length, background, title text and timing, with one named layer group and function per visual piece (left empty for now).\n3. Reply in a few short lines: what the video will show, its length and format, which existing assets it will use, and which files the user should add (models, images, music), if any. End by asking the user to approve or change the plan.\nThen stop. When the user approves, build the steps in order, marking each one active and done with plan.\n</new_project>");
         }
         user.push_str(&format!("\n\n<request>\n{prompt}\n</request>"));
         let refs: Vec<&String> = req.references.iter().take(MAX_REFERENCES).collect();
@@ -557,6 +565,12 @@ The spec format, as TypeScript types:
 </spec_ts>
 
 Plan first when the request is bigger than a couple of edits (a new scene, a new object, several changes): call plan with 3 to 8 short steps the user understands, then work through them in order. Call plan again, in the same turn as a step's tool calls, to mark that step active or done, so the user can follow along. Small requests need no plan.
+
+Layers: build every scene from named layers, like an animator's cels. Each visual piece is one top-level group with a `layer` name the user understands, e.g. `{{ t: "group", layer: "Castle", children: drawCastle(ms) }}`, one function per layer, drawn back to front (Sky, Moon, Castle, Fog, Bats, Title). The studio lists the layers so the user can look at one alone, hide it, or ask to change just that one; keep each layer's code separate so a change to one never touches another. When you edit a scene without layers, add them.
+
+Depth and camera: for scenes with depth (landscapes, buildings, characters in a world), work like an animation studio's multiplane camera, not like a flat slideshow. Draw each plane flat (sky, far hills, mid-ground, main subject, foreground) as a layer group with a `depth` in px (far planes positive, e.g. sky 3000, hills 800, subject 0, foreground -300), start each frame with one `camera` node, and animate only the camera (pan x/y, dolly z, zoom, roll) instead of moving planes by hand: parallax then comes for free. Use `focus` + `aperture` for depth of field, `fogColor` + `fog` for atmospheric perspective, and `light` + `lightColor` per plane for lighting. Draw planes wider than the frame (about 400 px each side) so pans never show an edge. Titles and UI have no depth: they stay put.
+
+Particles: for fire, embers, sparks, smoke, snow, rain, dust, confetti, magic, stars or bokeh use one `particles` node per effect instead of drawing dots by hand. Pass the clock as `time` (seconds since the effect started, e.g. (ms - startMs) / 1000; negative before it starts), pick `sprite` (soft for glow/smoke/snow, spark for streaks, square for confetti) and use `blend: "add"` for anything that emits light. Stack several emitters for richer looks (flames + embers + smoke). Put long-running weather at a negative time offset (time: s + 8) so it is already in full flow on frame 0.
 
 Build big things in pieces. Keep every tool call's code under about 250 lines: for a new scene, write_file a short working skeleton first, then add one part at a time with codemap_add or edit_code, checking that it loads as you go. One huge file in a single call gets cut off.
 
