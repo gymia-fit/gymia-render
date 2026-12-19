@@ -527,7 +527,7 @@ fn api_error(e: anthropic::CallError) -> anyhow::Error {
     let auth = matches!(&e, anthropic::CallError::Api(api) if api.kind() == anthropic::ApiErrorKind::Authentication);
     let msg = e.to_string();
     if auth || msg.contains("credential") {
-        anyhow!("Anthropic API: {msg}\n\nCheck your Anthropic API key in Settings.")
+        anyhow!("Anthropic API: {msg}\n\nThe API key in Settings was refused. Use an API key from the Claude Console (console.anthropic.com → API Keys); it starts with sk-ant-api.")
     } else {
         anyhow!("Anthropic API: {msg}")
     }
