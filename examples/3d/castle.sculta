@@ -1,0 +1,86 @@
+# Castle for the gymia-render castle showcase (Sculta-Pipe).
+#   sculta eval --strict --scene --out castle.glb castle.sculta
+# Z is up, the gate faces -Y. Every piece is its own part so a scene can
+# build the castle up piece by piece and light the windows at night:
+#   rock, grass, walls, merlons, gate, door, tower_fl/fr/bl/br, roof_fl/fr/bl/br,
+#   keep, keep_roof, turrets, turret_roofs, windows, flags, poles,
+#   road, trunks, trees, gate_merlons
+
+_stone = (0.62, 0.6, 0.56)
+_slate = (0.26, 0.24, 0.42)
+_L = 3.0       # half the courtyard side
+_WH = 1.8      # wall height
+_TH = 2.9      # tower height
+
+# ---- ground: a faceted floating-island rock with a grass top ----
+rock = revolve([(0, -5.6), (2.6, -5.0), (4.6, -3.7), (5.5, -2.0), (5.4, -0.9), (5.0, -0.25), (4.7, 0), (0, 0)], segs=9)
+  | mat("rock", color=(0.36, 0.33, 0.31), roughness=0.95)
+grass = cyl(4.65, 0.06, segs=9, z0=0) | mat("grass", color=(0.27, 0.45, 0.22), roughness=0.9)
+
+# ---- curtain walls with a gate arch in the front wall ----
+walls = [box(2 * _L, 0.4, _WH, at=(0, _L, 0), z0=0), box(2 * _L, 0.4, _WH, at=(0, -_L, 0), z0=0),
+         box(0.4, 2 * _L, _WH, at=(_L, 0, 0), z0=0), box(0.4, 2 * _L, _WH, at=(-_L, 0, 0), z0=0)]
+  | cut(box(0.9, 1, 1.0, at=(0, -_L, 0), z0=0))
+  | cut(cyl(0.45, 1, axis=y, at=(0, -_L, 1.0)))
+  | mat("stone", color=_stone, roughness=0.85)
+
+_mx = [(-2.0 + (i % 9) * 0.5, (floor(i / 9) * 2 - 1) * _L, 0) for i in range(18)]
+_my = [((floor(i / 9) * 2 - 1) * _L, -2.0 + (i % 9) * 0.5, 0) for i in range(18)]
+merlons = [box(0.26, 0.42, 0.26, at=_mx, z0=_WH), box(0.42, 0.26, 0.26, at=_my, z0=_WH)]
+  | mat("stone", color=_stone, roughness=0.85)
+
+# ---- gatehouse: two flanking blocks and a wooden door ----
+gate = [box(0.55, 0.8, 2.3, at=(-0.78, -_L, 0), z0=0), box(0.55, 0.8, 2.3, at=(0.78, -_L, 0), z0=0),
+        box(2.1, 0.8, 0.45, at=(0, -_L, 0), z0=2.0)]
+  | mat("stone", color=_stone, roughness=0.85)
+door = [box(0.86, 0.08, 1.0, at=(0, -_L + 0.12, 0), z0=0), cyl(0.43, 0.08, axis=y, at=(0, -_L + 0.12, 1.0))]
+  | mat("wood", color=(0.34, 0.2, 0.11), roughness=0.8)
+
+# ---- corner towers with corbelled crowns ----
+def tower(x, y) = [cyl(0.8, _TH, segs=16, at=(x, y, 0), z0=0),
+                   cyl(0.95, 0.35, segs=16, at=(x, y, 0), z0=_TH),
+                   box(0.28, 0.28, 0.3, at=[(x + 0.82 * cos(k * pi / 4), y + 0.82 * sin(k * pi / 4), 0) for k in range(8)], z0=_TH + 0.35)]
+  | mat("stone", color=_stone, roughness=0.85)
+tower_fl = tower(-_L, -_L)
+tower_fr = tower(_L, -_L)
+tower_bl = tower(-_L, _L)
+tower_br = tower(_L, _L)
+
+def roof(x, y) = cone(1.0, 0.0, 1.7, segs=16, at=(x, y, 0), z0=_TH + 0.35) | mat("slate", color=_slate, roughness=0.6)
+roof_fl = roof(-_L, -_L)
+roof_fr = roof(_L, -_L)
+roof_bl = roof(-_L, _L)
+roof_br = roof(_L, _L)
+
+# ---- the keep: a tall block, corner turrets and a pyramid roof ----
+keep = [box(2.4, 2.4, 4.0, at=(0, 0.4, 0), z0=0),
+        box(0.3, 0.3, 0.3, at=[(-1.05 + (i % 6) * 0.42, 0.4 + (floor(i / 6) * 2 - 1) * 1.2, 0) for i in range(12)], z0=4.0)]
+  | mat("stone", color=(0.68, 0.66, 0.62), roughness=0.85)
+keep_roof = cone(1.75, 0.0, 2.2, segs=4, rot=(0, 0, 45), at=(0, 0.4, 0), z0=4.0) | mat("slate", color=_slate, roughness=0.6)
+turrets = cyl(0.32, 4.9, segs=12, at=[(((i % 2) * 2 - 1) * 1.2, 0.4 + (floor(i / 2) * 2 - 1) * 1.2, 0) for i in range(4)], z0=0)
+  | mat("stone", color=(0.68, 0.66, 0.62), roughness=0.85)
+turret_roofs = cone(0.42, 0.0, 0.9, segs=12, at=[(((i % 2) * 2 - 1) * 1.2, 0.4 + (floor(i / 2) * 2 - 1) * 1.2, 0) for i in range(4)], z0=4.9)
+  | mat("slate", color=_slate, roughness=0.6)
+
+# ---- windows: thin panels just proud of the walls (lit at night by the scene) ----
+windows = [box(0.2, 0.06, 0.42, at=[(-0.55 + (i % 3) * 0.55, -0.81, 1.61 + floor(i / 3) * 1.2) for i in range(6)]),
+           box(0.06, 0.2, 0.42, at=[(((i % 2) * 2 - 1) * 1.21, 0.4 + ((floor(i / 2) % 2) * 2 - 1) * 0.45, 1.81 + floor(i / 4) * 1.2) for i in range(8)]),
+           box(0.14, 0.06, 0.34, at=[(((i % 2) * 2 - 1) * _L, -_L - 0.81, 1.87) for i in range(2)]),
+           box(0.06, 0.14, 0.34, at=[(((i % 2) * 2 - 1) * (_L + 0.81), _L, 1.87) for i in range(2)])]
+  | mat("window", color=(0.12, 0.1, 0.08), roughness=0.4)
+
+# ---- flags on the keep and the front towers ----
+poles = [cyl(0.03, 1.0, at=(0, 0.4, 0), z0=6.1), cyl(0.025, 0.7, at=(-_L, -_L, 0), z0=_TH + 2.0), cyl(0.025, 0.7, at=(_L, -_L, 0), z0=_TH + 2.0)]
+  | mat("pole", color=(0.75, 0.72, 0.6), metallic=1, roughness=0.3)
+flags = [box(0.6, 0.03, 0.36, at=(0.31, 0.4, 0), z0=6.68), box(0.42, 0.03, 0.26, at=(-_L + 0.22, -_L, 0), z0=_TH + 2.42),
+         box(0.42, 0.03, 0.26, at=(_L + 0.22, -_L, 0), z0=_TH + 2.42)]
+  | mat("banner", color=(0.55, 0.42, 1.0), roughness=0.5)
+
+# ---- surroundings: a road to the gate and pine trees on the plateau ----
+road = box(1.0, 1.3, 0.02, at=(0, -4.0, 0), z0=0.06) | mat("road", color=(0.55, 0.47, 0.36), roughness=0.95)
+_tp = [(-4.0, -1.2, 0), (-3.9, 1.5, 0), (-1.6, -4.1, 0), (1.9, -4.0, 0), (4.0, 1.0, 0), (3.95, -1.4, 0), (-1.2, 4.05, 0), (1.6, 4.0, 0)]
+trunks = cyl(0.07, 0.3, segs=8, at=_tp, z0=0.06) | mat("bark", color=(0.3, 0.2, 0.12), roughness=0.9)
+trees = [cone(0.42, 0.0, 0.8, segs=8, at=_tp, z0=0.3), cone(0.32, 0.0, 0.7, segs=8, at=_tp, z0=0.7)]
+  | mat("pine", color=(0.13, 0.32, 0.2), roughness=0.85)
+gate_merlons = box(0.22, 0.22, 0.22, at=[(-0.95 + i * 0.38, -_L - 0.29, 0) for i in range(6)], z0=2.45)
+  | mat("stone", color=(0.62, 0.6, 0.56), roughness=0.85)

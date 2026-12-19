@@ -200,6 +200,42 @@
   .send svg { width: 16px; height: 16px; fill: currentColor; }
   .hint { color: var(--faint); font-size: 12px; display: flex; align-items: center; gap: 6px; min-height: 20px; }
   .hint.err { color: var(--err); }
+  /* AI usage line */
+  .usage-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font: 11.5px/1.5 var(--mono); color: var(--muted); padding: 6px 2px 0; border-top: 1px solid var(--line); }
+  .usage-line b { color: var(--text); font-weight: 500; }
+  .usage-line .lbl { color: var(--faint); font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  .usage-line .tertiary { margin-left: auto; padding: 2px 6px; font: 12px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+
+  /* usage dialog */
+  .viz-root { color-scheme: dark; --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(118px, 1fr)); gap: 8px; }
+  .kpi { background: var(--panel-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 2px; }
+  .kpi .k { color: var(--muted); font-size: 12px; }
+  .kpi .v { font: 600 20px/1.2 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-variant-numeric: tabular-nums; }
+  .kpi .d { font-size: 11.5px; color: var(--faint); font-variant-numeric: tabular-nums; }
+  .kpi .d .better { color: var(--ok); }
+  .kpi .d .worse { color: var(--warn); }
+  .viz-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .viz-head h3 { margin: 0; font-size: 13px; font-weight: 600; flex: 1; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+  .chart { position: relative; }
+  .chart svg { display: block; width: 100%; height: 200px; overflow: visible; }
+  .chart .tip { position: absolute; pointer-events: none; background: var(--panel-3); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font-size: 12px; min-width: 200px; box-shadow: 0 10px 30px #0008; z-index: 2; }
+  .chart .tip .t { color: var(--text); font-weight: 600; margin-bottom: 4px; max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chart .tip .r { display: flex; align-items: center; gap: 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chart .tip .r b { margin-left: auto; color: var(--text); font-weight: 500; }
+  .utable { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .utable th { text-align: left; color: var(--faint); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .utable td { padding: 5px 6px; border-bottom: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+  .utable td.n, .utable th.n { text-align: right; }
+  .utable td.p { color: var(--text); max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  .utable .bad { color: var(--err); }
+  #usageBody { max-height: calc(100vh - 190px); overflow: auto; }
+  #usageDlg .dlg-foot { flex-wrap: wrap; }
+  #usageNote { flex: 1 1 260px; }
+  .usage-empty { color: var(--muted); padding: 24px 0; text-align: center; }
   .working { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--warn); animation: pulse 1s ease-in-out infinite; }
   @keyframes pulse { 50% { opacity: .3; } }
   .setup { margin: 4px 0; padding: 16px; border: 1px dashed var(--line); border-radius: var(--radius); color: var(--muted); display: grid; gap: 12px; justify-items: start; }
@@ -257,6 +293,9 @@
   </div>
   <div class="top-actions">
     <button class="primary" id="renderBtn" hidden>Render video</button>
+    <button class="icon-btn" id="usageBtn" title="AI token usage" aria-label="AI token usage">
+      <svg viewBox="0 0 24 24"><path d="M4 20V10h3v10zm6.5 0V4h3v16zM17 20v-7h3v7z"/></svg>
+    </button>
     <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">
       <svg viewBox="0 0 24 24"><path d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.5-2.5 1a7.4 7.4 0 0 0-1.7-1L15 3.3h-4l-.4 2.6a7.4 7.4 0 0 0-1.7 1l-2.5-1-2 3.5L6.5 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.5 2.5-1a7.4 7.4 0 0 0 1.7 1l.4 2.6h4l.4-2.6a7.4 7.4 0 0 0 1.7-1l2.5 1 2-3.5zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg>
     </button>
@@ -344,6 +383,7 @@
         </button>
       </form>
       <div class="hint" id="aiHint">Enter to send · Shift+Enter for a new line</div>
+      <div class="usage-line" id="aiUsage" hidden></div>
       <button class="tertiary" id="aiStop" hidden>Stop</button>
     </div>
   </aside>
@@ -395,6 +435,18 @@
     <input type="file" id="replaceFile" hidden>
     <button class="secondary left" id="assetReplace">Replace file</button>
     <button class="primary" id="assetAi">Change with AI</button>
+  </div>
+</dialog>
+
+<dialog id="usageDlg" class="wide viz-root" aria-labelledby="usageTitle">
+  <div class="dlg-head">
+    <h2 id="usageTitle">AI token usage</h2>
+    <button class="icon-btn" id="usageClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6 10.6 12 5 6.4z"/></svg></button>
+  </div>
+  <div class="dlg-body" id="usageBody"></div>
+  <div class="dlg-foot">
+    <span class="help left" id="usageNote">Costs are estimates from list prices. The Anthropic Console has the billed amounts.</span>
+    <button class="tertiary danger" id="usageClear">Clear history</button>
   </div>
 </dialog>
 
@@ -1167,6 +1219,7 @@ async function pollAi() {
     j.entries.forEach(addAiEntry);
     state.ai.since = j.total;
     state.ai.running = j.running;
+    renderAiUsage(j.usage, j.convoUsage);
     aiUi();
   } catch { /* AI off or studio stopped */ }
   if (state.ai.running) state.ai.timer = setTimeout(pollAi, 600);
@@ -1204,6 +1257,163 @@ $("aiPrompt").addEventListener("keydown", (e) => {
 });
 $("aiStop").onclick = async () => { await fetch("/api/ai/stop", { method: "POST" }).catch(() => {}); $("aiHint").textContent = "Stopping after this step…"; };
 $("aiReset").onclick = () => resetAi();
+
+/* ================= AI token usage ================= */
+const kTok = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
+const usd = (c) => c == null ? "—" : c < 0.01 ? "<$0.01" : `$${c.toFixed(c < 1 ? 3 : 2)}`;
+const inTotal = (u) => u.input + u.cacheRead + u.cacheWrite;
+const cachedPct = (u) => inTotal(u) ? Math.round(100 * u.cacheRead / inTotal(u)) : 0;
+function usageSummary(u) {
+  return `<b>${u.calls}</b> call${u.calls === 1 ? "" : "s"} · <b>${kTok(inTotal(u))}</b> in (${cachedPct(u)}% cached) · <b>${kTok(u.output)}</b> out · ≈ <b>${usd(u.cost)}</b>`;
+}
+function addTally(a, b) {
+  return {
+    calls: a.calls + b.calls, input: a.input + b.input, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite,
+    output: a.output + b.output, cost: a.cost == null || b.cost == null ? null : a.cost + b.cost,
+  };
+}
+function renderAiUsage(u, convo) {
+  const box = $("aiUsage");
+  if (!u || !u.calls) { box.hidden = true; return; }
+  box.hidden = false;
+  // The chat total on the server gains the running request only when it ends.
+  const chat = convo && convo.calls ? (state.ai.running ? addTally(convo, u) : convo) : null;
+  const chatLine = chat && chat.calls !== u.calls ? `<span><span class="lbl">Whole chat</span> ${usageSummary(chat)}</span>` : "";
+  box.innerHTML = `<span><span class="lbl">${state.ai.running ? "This request so far" : "Last request"}</span> ${usageSummary(u)}</span>${chatLine}<button class="tertiary" id="aiUsageMore">Details</button>`;
+  $("aiUsageMore").onclick = openUsage;
+}
+
+const SERIES = [
+  { key: "cacheRead", name: "Cache read", color: "var(--series-1)" },
+  { key: "input", name: "Input (not cached)", color: "var(--series-2)" },
+  { key: "cacheWrite", name: "Cache write", color: "var(--series-3)" },
+  { key: "output", name: "Output", color: "var(--series-4)" },
+];
+const avg = (xs, f) => xs.length ? xs.reduce((a, x) => a + f(x), 0) / xs.length : 0;
+const when = (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+const totalTok = (u) => inTotal(u) + u.output;
+
+function kpi(label, value, cur = null, prev = null, lowerIsBetter = true) {
+  let d = "&nbsp;";
+  if (prev != null && prev > 0 && cur != null) {
+    const ch = (cur - prev) / prev;
+    const cls = Math.abs(ch) <= 0.02 ? "" : (ch < 0) === lowerIsBetter ? "better" : "worse";
+    d = `<span class="${cls}">${ch >= 0 ? "▲" : "▼"} ${Math.abs(Math.round(ch * 100))}% vs previous 10</span>`;
+  }
+  return `<div class="kpi"><span class="k">${label}</span><span class="v">${value}</span><span class="d">${d}</span></div>`;
+}
+
+async function openUsage() {
+  let records = [];
+  try { records = (await api("/api/ai/usage")).records; } catch { /* old studio */ }
+  renderUsage(records);
+  if (!$("usageDlg").open) $("usageDlg").showModal();
+}
+function renderUsage(records) {
+  const body = $("usageBody");
+  $("usageClear").hidden = !records.length;
+  if (!records.length) {
+    body.innerHTML = `<div class="usage-empty">No AI requests yet. Each request you send with Edit with AI is listed here with its tokens and cost, so you can compare prompts and changes.</div>`;
+    return;
+  }
+  const last = records.slice(-10), prev = records.slice(-20, -10);
+  const costOf = (r) => r.usage.cost ?? 0;
+  const hit = (xs) => { const t = xs.reduce((a, r) => a + inTotal(r.usage), 0); return t ? xs.reduce((a, r) => a + r.usage.cacheRead, 0) / t : 0; };
+  const p = prev.length >= 3 ? prev : null;
+  const kpis = [
+    kpi("Requests", String(records.length)),
+    kpi("Tokens / request", kTok(Math.round(avg(last, (r) => totalTok(r.usage)))), avg(last, (r) => totalTok(r.usage)), p && avg(p, (r) => totalTok(r.usage))),
+    kpi("Cost / request", usd(avg(last, costOf)), avg(last, costOf), p && avg(p, costOf)),
+    kpi("API calls / request", avg(last, (r) => r.usage.calls).toFixed(1), avg(last, (r) => r.usage.calls), p && avg(p, (r) => r.usage.calls)),
+    kpi("Cache hit", `${Math.round(hit(last) * 100)}%`, hit(last), p && hit(p), false),
+    kpi("Total cost", usd(records.reduce((a, r) => a + costOf(r), 0))),
+  ].join("");
+
+  // Tools: calls and output size sent back to the model (about 4 characters a token).
+  const tools = {};
+  for (const r of records) {
+    for (const [k, v] of Object.entries(r.usage.tools || {})) (tools[k] ||= { calls: 0, chars: 0 }).calls += v;
+    for (const [k, v] of Object.entries(r.usage.toolChars || {})) (tools[k] ||= { calls: 0, chars: 0 }).chars += v;
+  }
+  const images = records.reduce((a, r) => a + (r.usage.images || 0), 0);
+  const toolRows = Object.entries(tools).sort((a, b) => b[1].chars - a[1].chars)
+    .map(([k, v]) => `<tr><td class="p">${esc(k)}</td><td class="n">${v.calls}</td><td class="n">${kTok(Math.round(v.chars / 4))}</td><td class="n">${kTok(Math.round(v.chars / 4 / Math.max(1, v.calls)))}</td></tr>`).join("");
+
+  const rows = records.slice().reverse().slice(0, 100).map((r) => {
+    const u = r.usage;
+    const tag = [r.part && "part", r.asset && "asset", r.turn > 1 && `#${r.turn} in chat`].filter(Boolean).join(", ");
+    return `<tr><td>${when(r.at)}</td><td>${esc(r.scene)}</td><td class="p" title="${esc(r.prompt)}">${esc(r.prompt)}${tag ? ` <span style="color:var(--faint)">(${tag})</span>` : ""}</td>
+      <td class="n">${u.calls}</td><td class="n">${kTok(inTotal(u))}</td><td class="n">${cachedPct(u)}%</td><td class="n">${kTok(u.output)}</td><td class="n">${usd(u.cost)}</td><td class="n">${(r.ms / 1000).toFixed(0)} s</td>
+      <td class="${r.outcome === "error" ? "bad" : ""}">${esc(r.outcome)}</td></tr>`;
+  }).join("");
+
+  body.innerHTML = `
+    <div class="kpis">${kpis}</div>
+    <div class="viz-head"><h3>Tokens per request (last ${Math.min(40, records.length)})</h3>
+      <div class="legend">${SERIES.map((s) => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join("")}</div></div>
+    <div class="chart" id="uChart"></div>
+    <div class="viz-head"><h3>Tool output sent to the model</h3><span class="help">${images} frame image${images === 1 ? "" : "s"} viewed</span></div>
+    <table class="utable"><thead><tr><th>Tool</th><th class="n">Calls</th><th class="n">≈ Tokens</th><th class="n">≈ Tokens / call</th></tr></thead><tbody>${toolRows || `<tr><td colspan="4">No tool calls yet</td></tr>`}</tbody></table>
+    <div class="viz-head"><h3>Requests</h3></div>
+    <table class="utable"><thead><tr><th>When</th><th>Project</th><th>Prompt</th><th class="n">Calls</th><th class="n">Input</th><th class="n">Cached</th><th class="n">Output</th><th class="n">Cost</th><th class="n">Time</th><th>Result</th></tr></thead><tbody>${rows}</tbody></table>`;
+  drawUsageChart(records.slice(-40));
+}
+
+function drawUsageChart(rs) {
+  const box = $("uChart");
+  const W = Math.max(320, box.clientWidth || 800), H = 200, padL = 44, padB = 18, padT = 6;
+  const max = Math.max(1, ...rs.map((r) => totalTok(r.usage)));
+  const step = Math.pow(10, Math.floor(Math.log10(max)));
+  const top = Math.ceil(max / step) * step;
+  const y = (v) => padT + (H - padT - padB) * (1 - v / top);
+  const slot = (W - padL) / rs.length, bw = Math.max(3, Math.min(28, slot * 0.7));
+  let grid = "";
+  for (let i = 0; i <= 4; i++) {
+    const v = top * i / 4;
+    grid += `<line x1="${padL}" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)" stroke-width="1"/><text x="${padL - 6}" y="${y(v) + 4}" text-anchor="end" fill="var(--faint)" font-size="10.5">${kTok(Math.round(v))}</text>`;
+  }
+  let bars = "";
+  rs.forEach((r, i) => {
+    const x = padL + slot * i + (slot - bw) / 2;
+    let acc = 0;
+    const segs = SERIES.map((s) => ({ s, v: r.usage[s.key] || 0 })).filter((d) => d.v > 0);
+    segs.forEach((d, j) => {
+      const y0 = y(acc), y1 = y(acc + d.v);
+      acc += d.v;
+      const isTop = j === segs.length - 1;
+      const h = Math.max(0, y0 - y1 - (isTop ? 0 : 2)); // 2px surface gap between segments
+      const rr = isTop ? Math.min(4, bw / 2, h) : 0;
+      // Square bottom, rounded top on the last segment only.
+      bars += rr
+        ? `<path d="M${x},${y0 - (isTop ? 0 : 2)} V${y1 + rr} Q${x},${y1} ${x + rr},${y1} H${x + bw - rr} Q${x + bw},${y1} ${x + bw},${y1 + rr} V${y0 - (isTop ? 0 : 2)} Z" fill="${d.s.color}"/>`
+        : `<rect x="${x}" y="${y1}" width="${bw}" height="${h}" fill="${d.s.color}"/>`;
+    });
+    bars += `<rect class="hit" data-i="${i}" x="${padL + slot * i}" y="${padT}" width="${slot}" height="${H - padT - padB}" fill="transparent"/>`;
+  });
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Tokens per AI request, stacked by kind; the request table below has the numbers">${grid}<line x1="${padL}" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="var(--muted)"/>${bars}</svg><div class="tip" hidden></div>`;
+  const tip = box.querySelector(".tip");
+  box.querySelector("svg").addEventListener("mousemove", (e) => {
+    const t = e.target.closest(".hit");
+    if (!t) { tip.hidden = true; return; }
+    const r = rs[+t.dataset.i], u = r.usage;
+    tip.innerHTML = `<div class="t">${esc(r.prompt)}</div><div class="r" style="margin-bottom:4px">${when(r.at)} · ${u.calls} calls · ${usd(u.cost)}</div>` +
+      SERIES.slice().reverse().map((s) => `<div class="r"><i style="width:9px;height:9px;border-radius:2px;background:${s.color}"></i>${s.name}<b>${kTok(u[s.key] || 0)}</b></div>`).join("");
+    tip.hidden = false;
+    const bx = box.getBoundingClientRect();
+    let lx = e.clientX - bx.left + 14;
+    if (lx + 230 > bx.width) lx = e.clientX - bx.left - 240;
+    tip.style.left = `${lx}px`;
+    tip.style.top = `${Math.max(0, e.clientY - bx.top - 40)}px`;
+  });
+  box.querySelector("svg").addEventListener("mouseleave", () => { tip.hidden = true; });
+}
+
+$("usageBtn").onclick = openUsage;
+$("usageClose").onclick = () => $("usageDlg").close();
+$("usageClear").onclick = async () => {
+  if (!confirm("Delete the saved AI usage history? This can't be undone.")) return;
+  try { renderUsage((await postJson("/api/ai/usage/clear", {})).records); } catch (err) { $("usageNote").textContent = err.message; }
+};
 
 /* ================= start ================= */
 (async function init() {

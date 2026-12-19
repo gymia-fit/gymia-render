@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use super::usage::{self, Record, Tally};
 
 const MODEL: &str = "claude-opus-5-5";
 const MAX_TOKENS: i64 = 16000;
@@ -56,6 +59,12 @@ struct State {
     /// The scene the conversation is about, and the messages so far.
     convo: Option<(PathBuf, Vec<BetaMessageParam>)>,
     cancel: Arc<AtomicBool>,
+    /// Tokens and tools of the request running now (or the last one).
+    usage: Tally,
+    /// The same, summed over the conversation.
+    convo_usage: Tally,
+    /// Requests in the conversation so far.
+    turn: u32,
 }
 
 #[derive(Default)]
@@ -93,6 +102,8 @@ impl Agent {
             "total": s.log.len(),
             "entries": &s.log[since..],
             "turns": s.convo.as_ref().map(|(_, m)| m.len()).unwrap_or(0),
+            "usage": &s.usage,
+            "convoUsage": &s.convo_usage,
         })
     }
 
@@ -104,6 +115,9 @@ impl Agent {
         }
         s.convo = None;
         s.log.clear();
+        s.usage = Tally::default();
+        s.convo_usage = Tally::default();
+        s.turn = 0;
         Ok(())
     }
 
@@ -130,16 +144,21 @@ impl Agent {
             Some((p, m)) if p == scene => m,
             _ => {
                 s.log.clear();
+                s.convo_usage = Tally::default();
+                s.turn = 0;
                 vec![]
             }
         };
         s.running = true;
+        s.usage = Tally::default();
+        s.turn += 1;
         s.cancel = Arc::new(AtomicBool::new(false));
         s.log.push(Entry { kind: "user", text: prompt.clone() });
         let cancel = s.cancel.clone();
         drop(s);
 
         let agent = self.clone();
+        let started = Instant::now();
         std::thread::spawn(move || {
             let messages = Arc::new(Mutex::new(history));
             let result = tokio::runtime::Builder::new_current_thread()
@@ -148,9 +167,32 @@ impl Agent {
                 .context("start the async runtime")
                 .and_then(|rt| rt.block_on(agent.run(host.as_ref(), &prompt, &req, &messages, &cancel)));
             let mut s = agent.state.lock().unwrap();
+            let outcome = match &result {
+                Ok(t) if t == "Stopped." => "stopped",
+                Ok(_) => "done",
+                Err(_) => "error",
+            };
             match result {
                 Ok(text) => s.log.push(Entry { kind: "done", text }),
                 Err(e) => s.log.push(Entry { kind: "error", text: format!("{e:#}") }),
+            }
+            let tally = s.usage.clone();
+            s.convo_usage.merge(&tally);
+            if tally.calls > 0 {
+                let record = Record {
+                    at: SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0),
+                    scene: scene.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                    prompt: usage::cut(&prompt, 160),
+                    outcome: outcome.into(),
+                    part: req.range.is_some(),
+                    asset: req.asset.is_some(),
+                    turn: s.turn,
+                    ms: started.elapsed().as_millis() as u64,
+                    usage: tally,
+                };
+                if let Err(e) = usage::append(&record) {
+                    eprintln!("studio: could not save AI usage: {e:#}");
+                }
             }
             let messages = std::mem::take(&mut *messages.lock().unwrap());
             s.convo = Some((scene, messages));
@@ -227,6 +269,18 @@ impl Agent {
                 .create(&params)
                 .await
                 .map_err(api_error)?;
+            {
+                let u = &reply.usage;
+                let thinking = u.output_tokens_details.as_ref().map(|d| d.thinking_tokens).unwrap_or(0);
+                self.state.lock().unwrap().usage.add_call(
+                    reply.model.as_str(),
+                    u.input_tokens,
+                    u.cache_read_input_tokens.unwrap_or(0),
+                    u.cache_creation_input_tokens.unwrap_or(0),
+                    u.output_tokens,
+                    thinking,
+                );
+            }
             drop_refused_attempt(&mut reply);
             for b in &reply.content {
                 if let BetaContentBlock::Text(t) = b {
@@ -278,10 +332,13 @@ impl Agent {
         match exec_tool(host, &call.name, &input) {
             Ok(Output::Text(t)) => {
                 self.push("result", first_lines(&t, 6));
-                call.result(clip(t))
+                let t = clip(t);
+                self.state.lock().unwrap().usage.add_tool(&call.name, t.len(), false);
+                call.result(t)
             }
             Ok(Output::Image(jpeg, caption)) => {
                 self.push("result", caption.clone());
+                self.state.lock().unwrap().usage.add_tool(&call.name, caption.len(), true);
                 use base64::Engine;
                 let data = base64::engine::general_purpose::STANDARD.encode(jpeg);
                 let image = BetaImageBlockParam::new(BetaImageBlockParamSource::base64(data, BetaBase64ImageSourceMediaType::Jpeg));
@@ -291,7 +348,9 @@ impl Agent {
             Err(e) => {
                 let msg = format!("{e:#}");
                 self.push("result", format!("error: {}", first_lines(&msg, 4)));
-                call.error_result(clip(msg))
+                let msg = clip(msg);
+                self.state.lock().unwrap().usage.add_tool(&call.name, msg.len(), false);
+                call.error_result(msg)
             }
         }
     }

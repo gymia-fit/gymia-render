@@ -27,7 +27,7 @@ use resvg::tiny_skia::{IntSize, Pixmap};
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 pub(crate) type V3 = [f32; 3];
 type M4 = [[f32; 4]; 4];
@@ -139,6 +139,13 @@ pub fn clear_cache() {
 
 pub fn load(src: &str) -> Result<Arc<Mesh>> {
     let path = crate::raster::resolve(src);
+    if let Some(m) = CACHE.read().unwrap().get(&path) {
+        return Ok(m.clone());
+    }
+    // One loader at a time: parallel frames that all miss wait for the first load
+    // instead of each parsing the same file.
+    static LOADING: Mutex<()> = Mutex::new(());
+    let _one = LOADING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(m) = CACHE.read().unwrap().get(&path) {
         return Ok(m.clone());
     }
@@ -764,12 +771,66 @@ pub(crate) struct Prepared {
     pub sky: bool,
 }
 
+impl Prepared {
+    /// The part of the output that can hold anything: the screen box of every vertex
+    /// (and of the floor disc, when there is one), as `[x0, y0, x1, y1)` output pixels.
+    /// Everything outside it renders transparent, so backends only need to shade
+    /// inside. `None` = the whole output (a vertex behind the camera, or the box
+    /// covers nearly all of it anyway).
+    pub fn crop(&self) -> Option<[u32; 4]> {
+        let (wf, hf) = (self.dev_w as f32, self.dev_h as f32);
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        let mut add = |p: V3| -> bool {
+            let sz = -p[2];
+            if sz <= 1e-3 {
+                return false;
+            }
+            let x = (self.f * p[0] / sz / self.aspect * 0.5 + 0.5) * wf;
+            let y = (0.5 - self.f * p[1] / sz * 0.5) * hf;
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+            true
+        };
+        for p in &self.scene.pos {
+            if !add(*p) {
+                return None;
+            }
+        }
+        if let Some((fy, _, size)) = self.floor {
+            // The catcher fades out at `size` radii from the centre; bound that disc.
+            let r = size * self.unit / (std::f32::consts::PI / 32.0).cos();
+            for k in 0..32 {
+                let a = k as f32 * std::f32::consts::PI / 16.0;
+                if !add([self.center[0] + r * a.cos(), fy, self.center[2] + r * a.sin()]) {
+                    return None;
+                }
+            }
+        }
+        if x1 < x0 {
+            return Some([0, 0, 0, 0]);
+        }
+        let c = |v: f32, max: usize| v.clamp(0.0, max as f32) as u32;
+        let b = [c(x0.floor() - 2.0, self.dev_w), c(y0.floor() - 2.0, self.dev_h), c(x1.ceil() + 2.0, self.dev_w), c(y1.ceil() + 2.0, self.dev_h)];
+        let area = (b[2] - b[0]) as f32 * (b[3] - b[1]) as f32;
+        (area < 0.9 * wf * hf).then_some(b)
+    }
+}
+
 /// Render `m` into a `dev_w` × `dev_h` premultiplied RGBA pixmap, on the GPU when
 /// one is available (see `crate::gpu`), else on the CPU. Both give the same image.
 pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
+    let t0 = std::time::Instant::now();
     let p = prepare(m, dev_w, dev_h)?;
+    crate::render::prof("3d:prepare", t0);
     if let Some(gpu) = crate::gpu::get() {
-        let r = gpu.lock().unwrap_or_else(|e| e.into_inner()).render_model(&p);
+        let t1 = std::time::Instant::now();
+        let mut g = gpu.lock().unwrap_or_else(|e| e.into_inner());
+        crate::render::prof("3d:lock-wait", t1);
+        let t2 = std::time::Instant::now();
+        let r = g.render_model(&p);
+        drop(g);
+        crate::render::prof("3d:gpu-locked", t2);
+        // Wait for the pixels without the lock, so other frames can queue work.
+        let r = r.and_then(crate::gpu::Pending::wait);
         match r {
             Ok(pm) => return Ok(pm),
             Err(e) => crate::gpu::disable(&e),
@@ -987,8 +1048,13 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
     let exposure = pr.exposure;
     let inv_n = 1.0 / (ss * ss) as f32;
     let mut out = vec![0u8; dev_w * dev_h * 4];
+    // Outside the model's screen box every pixel stays transparent: skip it.
+    let [cx0, cy0, cx1, cy1] = pr.crop().map(|c| c.map(|v| v as usize)).unwrap_or([0, 0, dev_w, dev_h]);
     out.par_chunks_mut(dev_w * 4).enumerate().for_each(|(y, row)| {
-        for x in 0..dev_w {
+        if y < cy0 || y >= cy1 {
+            return;
+        }
+        for x in cx0..cx1 {
             let mut acc = [0.0f32; 4];
             // Shadows, AO and the floor are low-frequency: evaluate them once per
             // output pixel (at its first sample of each kind) and reuse.

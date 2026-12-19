@@ -310,6 +310,13 @@ pub fn load(spec: &str) -> Result<Arc<Env>> {
     if let Some(e) = CACHE.read().unwrap().get(&cache_key) {
         return Ok(e.clone());
     }
+    // One builder at a time (prefiltering is expensive): parallel frames that all
+    // miss wait for the first build instead of each repeating it.
+    static BUILDING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = BUILDING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(e) = CACHE.read().unwrap().get(&cache_key) {
+        return Ok(e.clone());
+    }
     let base = if key == "studio" {
         studio_equirect(1024)
     } else if key.starts_with('#') {
