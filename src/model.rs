@@ -1200,7 +1200,7 @@ fn part_ext(part: &Part, pfx: Option<&PartFx>) -> Option<Arc<MatExt>> {
     if let Some(name) = &p.surface {
         match Surface::parse(name) {
             Some(kind) => ext.proc_ = Some(Procedural { kind, scale: p.surface_scale.unwrap_or(1.0), bump: p.bump.unwrap_or(1.0), wear: p.wear.unwrap_or(0.5) }),
-            None => warn_once(&format!("unknown surface \"{name}\" (masonry, rock, slate, wood, metal, ground)")),
+            None => warn_once(&format!("unknown surface \"{name}\" (masonry, rock, slate, wood, metal, ground, window)")),
         }
     }
     if let Some(src) = &p.texture {

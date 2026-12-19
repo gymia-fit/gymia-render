@@ -172,6 +172,8 @@ pub(crate) enum Surface {
     Wood,
     Metal,
     Ground,
+    /// Leaded glass lit from inside: per-window brightness, lead lattice, glassy sheen.
+    Window,
 }
 
 impl Surface {
@@ -183,6 +185,7 @@ impl Surface {
             "wood" | "planks" => Surface::Wood,
             "metal" | "iron" | "rust" => Surface::Metal,
             "ground" | "dirt" | "earth" | "grass" => Surface::Ground,
+            "window" | "windows" | "glass" | "leaded" => Surface::Window,
             _ => return None,
         })
     }
@@ -195,6 +198,7 @@ impl Surface {
             Surface::Wood => 0.18,
             Surface::Metal => 0.8,
             Surface::Ground => 1.0,
+            Surface::Window => 0.06,
         }
     }
 }
@@ -597,6 +601,38 @@ fn procedural(p: &Procedural, s: &Sample, e: &mut Eval) {
             let g = fbm_grad(o, f * 4.0, 3, foot, size * 0.02);
             e.onrm = perturb(e.onrm, g.map(|v| v * size * 0.02 * (0.3 + rust)), p.bump);
         }
+        Surface::Window => {
+            // How brightly this window is lit. A model can tag each window with its own
+            // vertex colour (red = brightness), which keeps one window one brightness.
+            // Untagged glass falls back to a coarse grid (wider than tall, since windows
+            // are), so about one window in four is dark and the rest vary.
+            let tagged = s.col[0] < 0.999 || s.col[1] < 0.999 || s.col[2] < 0.999;
+            let lit = if tagged {
+                s.col[0] * 1.3
+            } else {
+                let sc = p.scale.max(0.05);
+                let r = rand3((o[0] / (0.35 * sc)).floor() as i32, (o[1] / (1.4 * sc)).floor() as i32, (o[2] / (0.35 * sc)).floor() as i32);
+                if r < 0.25 { 0.04 } else { 0.45 + 0.75 * ((r - 0.25) / 0.75) }
+            };
+            // Diamond lead lattice on the glass plane.
+            let (u, v) = if n[0].abs() > n[2].abs() { (o[2], o[1]) } else { (o[0], o[1]) };
+            let d = size;
+            let (a, b) = ((u + v) / d, (u - v) / d);
+            let line = |x: f32| {
+                let f = x - x.floor();
+                f.min(1.0 - f)
+            };
+            let lw = 0.07;
+            let aa = (foot / d).max(1e-4);
+            let lead = (1.0 - smoothstep(lw - aa, lw + aa, line(a))).max(1.0 - smoothstep(lw - aa, lw + aa, line(b)));
+            // Warm light is uneven behind old glass: a soft blotch per pane.
+            let blotch = 0.8 + 0.35 * fbm(o, 1.0 / (d * 3.0), 3, foot);
+            let k = lit * blotch * (1.0 - 0.92 * lead);
+            e.emissive = e.emissive.map(|x| x * k);
+            e.base = mix3([0.05, 0.05, 0.06], [0.1, 0.1, 0.1], lead);
+            e.roughness = 0.12 + 0.6 * lead;
+            e.metallic = 0.0;
+        }
         Surface::Ground => {
             let f = 1.0 / size;
             let h = fbm(o, f, 5, foot);
@@ -638,7 +674,7 @@ mod tests {
 
     #[test]
     fn procedural_surfaces_stay_in_range() {
-        for kind in [Surface::Masonry, Surface::Rock, Surface::Slate, Surface::Wood, Surface::Metal, Surface::Ground] {
+        for kind in [Surface::Masonry, Surface::Rock, Surface::Slate, Surface::Wood, Surface::Metal, Surface::Ground, Surface::Window] {
             let ext = MatExt { proc_: Some(Procedural { kind, scale: 1.0, bump: 1.0, wear: 0.7 }), ..Default::default() };
             for i in 0..50 {
                 let f = i as f32 * 0.137;
@@ -657,5 +693,22 @@ mod tests {
         assert_eq!(Surface::parse("Stone"), Some(Surface::Masonry));
         assert_eq!(Surface::parse("roof"), Some(Surface::Slate));
         assert_eq!(Surface::parse("velvet"), None);
+    }
+}
+
+#[cfg(test)]
+mod window_probe {
+    use super::*;
+    #[test]
+    fn window_brightness_varies_between_windows() {
+        let ext = MatExt { proc_: Some(Procedural { kind: Surface::Window, scale: 1.0, bump: 1.0, wear: 0.5 }), ..Default::default() };
+        let mut ks = vec![];
+        for i in 0..40 {
+            let o = [i as f32 * 0.9 - 18.0, 3.0 + (i % 5) as f32 * 1.1, -2.0];
+            let s = Sample { opos: o, onrm: [0.0, 0.0, 1.0], uv: [0.0; 2], uv_lod: 0.0, col: [1.0; 4], tan: [0.0; 4], foot: 0.01 };
+            ks.push(ext.eval(&s, [0.5; 3], 0.5, 0.0, [1.0; 3]).emissive[0]);
+        }
+        let dark = ks.iter().filter(|k| **k < 0.1).count();
+        assert!(dark >= 4 && dark <= 20, "dark windows {dark}: {ks:?}");
     }
 }

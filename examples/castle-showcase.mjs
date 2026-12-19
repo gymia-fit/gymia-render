@@ -100,6 +100,8 @@ function parts(ms) {
   const glow = easeInOut(at(ms, DUSK + 1600, 1600));
   out.windows.emissive = mixColor("#000000", "#ffb347", glow);
   out.windows.color = mixColor("#1f1a14", "#ffcc80", glow);
+  // Leaded glass, each window lit to its own brightness.
+  out.windows.surface = "window";
   // Banners flutter.
   const flap = Math.sin(ms / 130) * 6;
   out.flags.rot = [0, flap, 0];
