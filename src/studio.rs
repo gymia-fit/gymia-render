@@ -630,6 +630,23 @@ impl Studio {
         Ok(self.project_id(&path))
     }
 
+    /// Delete a project: its scene file moves to `.trash/` next to it. The project's assets
+    /// stay, since projects in one folder share them. Deleting the open project opens another.
+    fn delete_project(&self, id: &str) -> Result<()> {
+        let path = self.project_by_id(id).with_context(|| format!("no project {id}"))?;
+        let others: Vec<PathBuf> = self.projects().into_iter().filter(|p| p != &path).collect();
+        let is_open = self.scene().path == path;
+        if is_open && others.is_empty() {
+            bail!("this is the only project; create another one first");
+        }
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        assets::to_trash(&path, &dir.join(".trash"))?;
+        if is_open {
+            self.open(others[0].clone())?;
+        }
+        Ok(())
+    }
+
     /// Paths whose changes trigger a reload.
     fn watched(sc: &Scene) -> Vec<PathBuf> {
         if !sc.is_script() {
@@ -737,6 +754,17 @@ impl Studio {
                     self.reload();
                     Ok(json(serde_json::json!({ "path": path })))
                 })
+            }
+            (Method::Delete, "/api/asset") => {
+                let rel = query_str(&q, "path").unwrap_or_default();
+                assets::delete(&self.asset_root(), &self.scene().out_dir, &rel).map(|_| {
+                    self.reload();
+                    json(self.assets_json())
+                })
+            }
+            (Method::Delete, "/api/projects") => {
+                let id = query_str(&q, "p").unwrap_or_default();
+                self.delete_project(&id).map(|_| json(self.projects_json()))
             }
             (Method::Get, "/api/meta") => Ok(json(self.meta())),
             (Method::Get, "/api/frame") => self.frame(&q),

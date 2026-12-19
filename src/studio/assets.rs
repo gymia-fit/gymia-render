@@ -126,6 +126,30 @@ pub fn write(root: &Path, out_dir: &Path, rel: &str, data: &[u8]) -> Result<Stri
     Ok(rel_of(root, &p))
 }
 
+/// Move `p` into `trash_dir` (named `<unix time>-<name>`), so a delete can be undone by hand.
+pub fn to_trash(p: &Path, trash_dir: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(trash_dir).with_context(|| format!("create {}", trash_dir.display()))?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let dest = trash_dir.join(format!("{stamp}-{name}"));
+    // rename fails across drives; fall back to copy + remove.
+    if std::fs::rename(p, &dest).is_err() {
+        std::fs::copy(p, &dest).with_context(|| format!("move {} to the trash", p.display()))?;
+        std::fs::remove_file(p).with_context(|| format!("remove {}", p.display()))?;
+    }
+    Ok(dest)
+}
+
+/// Delete an asset: it moves to `out/.trash/`.
+pub fn delete(root: &Path, out_dir: &Path, rel: &str) -> Result<()> {
+    let p = resolve(root, rel)?;
+    if !p.is_file() || kind(&p).is_none() {
+        bail!("no asset {rel}");
+    }
+    to_trash(&p, &out_dir.join(".trash"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,4 +183,25 @@ pub fn reference_jpeg(p: &Path) -> Result<Vec<u8>> {
     let mut out = std::io::Cursor::new(Vec::new());
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&img.to_rgb8()).context("encode the reference image")?;
     Ok(out.into_inner())
+}
+
+#[cfg(test)]
+mod delete_tests {
+    use super::*;
+
+    #[test]
+    fn delete_moves_to_trash() {
+        let dir = std::env::temp_dir().join(format!("gr-del-{}", std::process::id()));
+        let out = dir.join("out");
+        std::fs::create_dir_all(dir.join("img")).unwrap();
+        std::fs::write(dir.join("img/a.png"), b"x").unwrap();
+        assert!(delete(&dir, &out, "../a.png").is_err());
+        assert!(delete(&dir, &out, "img/missing.png").is_err());
+        delete(&dir, &out, "img/a.png").unwrap();
+        assert!(!dir.join("img/a.png").exists());
+        let trashed: Vec<_> = std::fs::read_dir(out.join(".trash")).unwrap().flatten().collect();
+        assert_eq!(trashed.len(), 1);
+        assert!(trashed[0].file_name().to_string_lossy().ends_with("-a.png"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

@@ -317,6 +317,16 @@
   .dlg-body { padding: 14px 20px; display: grid; gap: 12px; }
   .dlg-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 6px 20px 18px; }
   .dlg-foot .left { margin-right: auto; }
+  .danger { height: 34px; padding: 0 14px; border-radius: 9px; border: 1px solid #ff5d6c55; background: #ff5d6c1a; color: #ff8b95; font: inherit; font-weight: 600; cursor: pointer; }
+  .danger:hover { background: #ff5d6c2e; }
+  .tertiary.del:hover { color: #ff8b95; }
+  .card-wrap { position: relative; min-width: 0; }
+  .card-wrap .card { width: 100%; }
+  .card-del { position: absolute; top: 8px; right: 8px; width: 30px; height: 30px; border-radius: 8px; border: 0; background: #0d0e12cc; color: var(--muted); display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity .15s; }
+  .card-del svg { width: 16px; height: 16px; fill: currentColor; }
+  .card-wrap:hover .card-del, .card-del:focus-visible { opacity: 1; }
+  .card-del:hover { color: #ff8b95; }
+  @media (hover: none) { .card-del { opacity: 1; } }
   label.lbl { font-weight: 600; font-size: 13px; }
   .help { color: var(--muted); font-size: 12.5px; margin: 0; }
   .help.err { color: var(--err); }
@@ -521,6 +531,7 @@
   </div>
   <div class="dlg-foot">
     <input type="file" id="replaceFile" hidden>
+    <button class="tertiary del" id="assetDelete">Delete</button>
     <button class="secondary left" id="assetReplace">Replace file</button>
     <button class="secondary" id="assetRef" hidden>Use as reference</button>
     <button class="primary" id="assetAi">Change with AI</button>
@@ -537,6 +548,17 @@
     <span class="help left" id="usageNote">Costs are estimates from list prices. The Anthropic Console has the billed amounts.</span>
     <button class="tertiary danger" id="usageClear">Clear history</button>
   </div>
+</dialog>
+
+<dialog id="confirmDlg" aria-labelledby="confirmTitle">
+  <form method="dialog">
+    <div class="dlg-head"><h2 id="confirmTitle"></h2></div>
+    <div class="dlg-body"><p class="help" id="confirmText" style="margin:0"></p></div>
+    <div class="dlg-foot">
+      <button class="tertiary" value="cancel">Cancel</button>
+      <button class="danger" value="ok" id="confirmOk">Delete</button>
+    </div>
+  </form>
 </dialog>
 
 <dialog id="renderDlg" class="wide" aria-labelledby="renderTitle">
@@ -648,15 +670,54 @@ async function showHome() {
   const g = $("grid");
   g.innerHTML = `<button class="card new" id="newCard"><div class="thumb"><span><svg viewBox="0 0 24 24"><path d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>New project</span></div><div class="title">&nbsp;</div></button>` +
     state.projects.map((p) => `
-      <a class="card" href="${projectPath(p.id)}" data-nav data-id="${esc(p.id)}">
-        <div class="thumb"><div class="shimmer"></div></div>
-        <div class="title">${esc(pretty(p.name))}</div>
-        <div class="sub" data-sub>${esc(ago(p.modified))}</div>
-      </a>`).join("");
+      <div class="card-wrap">
+        <a class="card" href="${projectPath(p.id)}" data-nav data-id="${esc(p.id)}">
+          <div class="thumb"><div class="shimmer"></div></div>
+          <div class="title">${esc(pretty(p.name))}</div>
+          <div class="sub" data-sub>${esc(ago(p.modified))}</div>
+        </a>
+        <button class="card-del" data-del="${esc(p.id)}" title="Delete project" aria-label="Delete ${esc(pretty(p.name))}"><svg viewBox="0 0 24 24"><path d="M9 3h6l1 2h4v2H4V5h4zm-3 6h12l-1 12H7zm4 2v8h1.5v-8zm2.5 0v8H14v-8z"/></svg></button>
+      </div>`).join("");
   $("newCard").onclick = () => openNewDialog();
   thumbQueue = [...g.querySelectorAll("a.card")];
   for (let i = 0; i < 2; i++) nextThumb();
 }
+/* ---- delete ---- */
+function askConfirm(title, text, ok = "Delete") {
+  $("confirmTitle").textContent = title;
+  $("confirmText").textContent = text;
+  $("confirmOk").textContent = ok;
+  $("confirmDlg").returnValue = "";
+  $("confirmDlg").showModal();
+  return new Promise((res) => $("confirmDlg").addEventListener("close", () => res($("confirmDlg").returnValue === "ok"), { once: true }));
+}
+$("grid").addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-del]");
+  if (!b) return;
+  e.preventDefault();
+  const p = state.projects.find((x) => x.id === b.dataset.del);
+  if (!p) return;
+  if (!await askConfirm(`Delete “${pretty(p.name)}”?`, "The project file moves to the .trash folder next to it, so you can get it back from there. Its assets stay.")) return;
+  try {
+    await api(`/api/projects?p=${encodeURIComponent(p.id)}`, { method: "DELETE" });
+    if (state.project === p.id) state.project = null;
+    sessionStorage.removeItem(`gr-planning:${p.id}`);
+    showHome();
+  } catch (err) { alert(err.message); }
+});
+$("assetDelete").onclick = async () => {
+  const a = currentAsset;
+  if (!a) return;
+  $("assetDlg").close();
+  const note = a.used && !a.reference ? " The video uses it, so it may stop loading until you change the scene or add the file again." : "";
+  if (!await askConfirm(`Delete ${a.name}?`, `It moves to the project's out/.trash folder.${note}`)) return;
+  try {
+    await api(`/api/asset?path=${encodeURIComponent(a.path)}`, { method: "DELETE" });
+    state.refs = state.refs.filter((r) => r !== a.path);
+    renderChips();
+    await loadAssets();
+  } catch (err) { alert(err.message); }
+};
 async function nextThumb() {
   if (state.view !== "home" || thumbActive >= 2) return;
   const card = thumbQueue.shift();
