@@ -215,7 +215,7 @@ fn find_layers(spec: &Spec) -> Vec<(String, usize, usize)> {
 fn filter_layers(nodes: &[Node], solo: Option<&str>, hide: &[String]) -> Vec<Node> {
     nodes
         .iter()
-        .filter(|n| match (solo, layer_of(n)) {
+        .filter(|n| matches!(n, Node::Camera(_)) || match (solo, layer_of(n)) {
             (Some(s), l) => l == Some(s),
             (None, Some(l)) => !hide.iter().any(|h| h == l),
             (None, None) => true,

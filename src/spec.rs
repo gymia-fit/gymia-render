@@ -176,6 +176,7 @@ pub struct Shadow {
 #[serde(tag = "t", rename_all = "camelCase")]
 pub enum Node {
     Group(Group),
+    Camera(Camera),
     Rect(Rect),
     Image(Image),
     Svg(Svg),
@@ -378,7 +379,53 @@ pub struct Group {
     /// layers, shows one alone or hides it, and lets the AI change one layer only.
     #[serde(default)]
     pub layer: Option<String>,
+    /// Multiplane depth in px behind the screen plane (negative: in front of it). A group
+    /// with a depth is seen through the frame's camera: parallax, depth of field and fog.
+    /// At rest (camera at 0,0,0) it looks exactly as drawn.
+    #[serde(default)]
+    pub depth: Option<f32>,
+    /// Light on this layer: 1 as drawn, below 1 darker, above 1 brighter.
+    #[serde(default)]
+    pub light: Option<f32>,
+    /// Colour the light tints the layer with (multiply), e.g. "#9fb4ff" for moonlight.
+    #[serde(default)]
+    pub light_color: Option<String>,
     pub children: Vec<Node>,
+}
+
+/// The multiplane camera for one frame: put it first in the frame's node list. Layers
+/// (groups with a `depth`) are projected through it; everything else stays in screen space.
+#[derive(Deserialize, Clone, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Camera {
+    /// Pan in px at the screen plane (layers further back move less).
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    /// Dolly in px toward the scene: near layers grow faster than far ones.
+    #[serde(default)]
+    pub z: f32,
+    /// Lens zoom (all layers scale alike; no parallax).
+    #[serde(default)]
+    pub zoom: Option<f32>,
+    /// Roll in degrees.
+    #[serde(default)]
+    pub roll: f32,
+    /// Depth that is in focus (px, same scale as layer depth).
+    #[serde(default)]
+    pub focus: f32,
+    /// Depth of field strength: blur in px for a layer 1000 px from the focus depth. 0 = all sharp.
+    #[serde(default)]
+    pub aperture: f32,
+    /// Atmospheric fog: layers fade toward `fog_color` with depth.
+    #[serde(default)]
+    pub fog_color: Option<String>,
+    /// Fog per 1000 px of depth beyond `fog_start` (0.3 = gentle haze, 1.5 = thick).
+    #[serde(default)]
+    pub fog: f32,
+    #[serde(default)]
+    pub fog_start: f32,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -612,7 +659,7 @@ impl Node {
             Node::Text(n) => Some(&n.fx),
             Node::Video(n) => Some(&n.fx),
             Node::Model(n) => Some(&n.fx),
-            Node::Use { .. } => None,
+            Node::Use { .. } | Node::Camera(_) => None,
         }
     }
 }

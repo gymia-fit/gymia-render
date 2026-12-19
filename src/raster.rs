@@ -154,6 +154,28 @@ pub fn blur_alpha(a: &mut Vec<f32>, w: usize, h: usize, sigma: f32) {
     }
 }
 
+/// Gaussian-ish blur of a whole premultiplied pixmap, every channel.
+pub fn blur_pixmap(pm: &mut Pixmap, sigma: f32) {
+    if sigma < 0.3 {
+        return;
+    }
+    let (w, h) = (pm.width() as usize, pm.height() as usize);
+    for c in 0..4 {
+        let mut ch: Vec<f32> = pm.data().chunks_exact(4).map(|p| p[c] as f32).collect();
+        blur_alpha(&mut ch, w, h, sigma);
+        for (px, v) in pm.data_mut().chunks_exact_mut(4).zip(ch) {
+            px[c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    // Keep premultiplied colour <= alpha after rounding.
+    for px in pm.data_mut().chunks_exact_mut(4) {
+        let a = px[3];
+        px[0] = px[0].min(a);
+        px[1] = px[1].min(a);
+        px[2] = px[2].min(a);
+    }
+}
+
 /// Render a silhouette (any colour; alpha is used) into a `w x h` canvas, blur
 /// it with `sigma` and tint with `color`.
 pub fn blurred(w: u32, h: u32, sigma: f32, color: Color, draw: impl FnOnce(&mut Pixmap)) -> Option<Pixmap> {

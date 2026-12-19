@@ -21,7 +21,35 @@ export interface Border { w: number; color: string }
 export interface Fx { /** position:absolute inside a box (x,y,anchor vs its border box) */ abs?: boolean; tx?: number; ty?: number; scale?: number; rot?: number; origin?: [number, number]; opacity?: number }
 type Quad = [number, number, number, number];
 
-export interface GroupNode extends Fx { t: "group"; ox?: number; oy?: number; clip?: { x: number; y: number; w: number; h: number; r?: number }; children: Node[] }
+export interface GroupNode extends Fx {
+  t: "group"; ox?: number; oy?: number; clip?: { x: number; y: number; w: number; h: number; r?: number }; children: Node[];
+  /** Names a top-level group as a layer ("Sky", "Castle"): the studio lists, hides and edits layers one at a time. */
+  layer?: string;
+  /** Multiplane depth in px behind the screen plane (negative = in front). Seen through the frame's camera:
+   *  parallax, depth of field, fog. With the camera at rest the plane looks exactly as drawn. */
+  depth?: number;
+  /** Light on this plane: 1 = as drawn, 0.6 = in shadow, 1.2 = lit. */
+  light?: number;
+  /** Colour of that light (multiply), e.g. "#c9d6ff" cold moonlight, "#ffd8a8" warm lamp. */
+  lightColor?: string;
+}
+/** Multiplane camera for one frame: put it FIRST in the frame. Planes (groups with `depth`) are projected
+ *  through it (perspective distance 1000 px); nodes without depth stay in screen space (titles, UI). */
+export interface CameraNode {
+  t: "camera";
+  /** Pan in px at the screen plane; far planes move less (parallax). */
+  x?: number; y?: number;
+  /** Dolly toward the scene in px: near planes grow faster than far ones. A plane at depth d is passed when z > 1000 + d. */
+  z?: number;
+  /** Lens zoom: every plane scales alike, no parallax. */
+  zoom?: number;
+  /** Roll in degrees. */
+  roll?: number;
+  /** Depth in focus, and blur in px for a plane 1000 px away from it (0 = all sharp; 2-6 is cinematic). */
+  focus?: number; aperture?: number;
+  /** Atmospheric perspective: planes fade toward fogColor with depth. fog = amount per 1000 px past fogStart (0.1 haze, 1 thick). */
+  fogColor?: string; fog?: number; fogStart?: number;
+}
 export interface RectNode extends Fx { t: "rect"; x?: number; y?: number; w: number; h: number; r?: number | Quad; fill?: Paint; border?: Border; shadows?: Shadow[] }
 export interface ImageNode extends Fx { t: "image"; src: string; x?: number; y?: number; w: number; h: number; r?: number; margin?: Quad }
 export interface SvgNode extends Fx { t: "svg"; svg?: string; src?: string; x?: number; y?: number; w: number; h: number; margin?: Quad }
@@ -84,7 +112,7 @@ export interface ModelNode extends Fx {
   margin?: Quad;
 }
 export interface UseNode { t: "use"; id: string }
-export type Node = GroupNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
+export type Node = GroupNode | CameraNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
 
 export interface AudioTrack { src: string; atMs?: number; volume?: number; envelope?: [number, number][]; trimMs?: number }
 /** `encoder`: "x264" (default), "auto" (first working hardware encoder), "nvenc", "amf", "qsv", "mf" or an ffmpeg encoder name. */
