@@ -77,10 +77,8 @@ struct Targets {
     nrm: wgpu::TextureView,
     vz: wgpu::TextureView,
     depth: wgpu::TextureView,
-    lit: wgpu::TextureView,
     out: wgpu::Texture,
     out_view: wgpu::TextureView,
-    readback: wgpu::Buffer,
 }
 
 pub struct Gpu {
@@ -92,12 +90,12 @@ pub struct Gpu {
     gbuf_bgl: wgpu::BindGroupLayout,
     light_pipe: wgpu::RenderPipeline,
     light_bgl: wgpu::BindGroupLayout,
-    down_pipe: wgpu::RenderPipeline,
-    down_bgl: wgpu::BindGroupLayout,
     env_samp: wgpu::Sampler,
     envs: HashMap<usize, (Arc<Env>, Vec<wgpu::TextureView>)>,
     targets: Option<Targets>,
     shadows: Option<(u32, wgpu::Texture)>,
+    /// Readback buffers not in use; frames take one while they wait for the GPU.
+    readbacks: Arc<Mutex<Vec<wgpu::Buffer>>>,
     sky: wgpu::Texture,
 }
 
@@ -246,7 +244,7 @@ fn build(device: wgpu::Device, queue: wgpu::Queue) -> Result<Gpu> {
         cache: None,
     });
 
-    // Lighting pass.
+    // Resolve pass: shading and the box downsample, one fragment per output pixel.
     let mut entries = vec![
         uniform_entry(0, wgpu::ShaderStages::FRAGMENT),
         wgpu::BindGroupLayoutEntry {
@@ -276,7 +274,7 @@ fn build(device: wgpu::Device, queue: wgpu::Queue) -> Result<Gpu> {
     entries.push(wgpu::BindGroupLayoutEntry { binding: 13, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None });
     let light_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: None, entries: &entries });
     let light_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("light"),
+        label: Some("resolve"),
         layout: Some(&layout(&light_bgl)),
         vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
         primitive: Default::default(),
@@ -284,29 +282,7 @@ fn build(device: wgpu::Device, queue: wgpu::Queue) -> Result<Gpu> {
         multisample: Default::default(),
         fragment: Some(wgpu::FragmentState {
             module: &module,
-            entry_point: Some("fs_light"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::TextureFormat::Rgba16Float.into())],
-        }),
-        multiview_mask: None,
-        cache: None,
-    });
-
-    // Downsample pass.
-    let down_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: None,
-        entries: &[uniform_entry(22, wgpu::ShaderStages::FRAGMENT), tex_entry(23, false)],
-    });
-    let down_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("down"),
-        layout: Some(&layout(&down_bgl)),
-        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_down"),
+            entry_point: Some("fs_resolve"),
             compilation_options: Default::default(),
             targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
         }),
@@ -331,12 +307,11 @@ fn build(device: wgpu::Device, queue: wgpu::Queue) -> Result<Gpu> {
         gbuf_bgl,
         light_pipe,
         light_bgl,
-        down_pipe,
-        down_bgl,
         env_samp,
         envs: HashMap::new(),
         targets: None,
         shadows: None,
+        readbacks: Arc::default(),
         sky,
     })
 }
@@ -427,24 +402,14 @@ impl Gpu {
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
-            let lit = color_texture(d, w, h, wgpu::TextureFormat::Rgba16Float, wgpu::TextureUsages::empty());
             let out = color_texture(d, dev_w, dev_h, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::COPY_SRC);
-            let padded_row = (dev_w * 4).div_ceil(256) * 256;
-            let readback = d.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readback"),
-                size: (padded_row * dev_h) as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
             self.targets = Some(Targets {
                 key,
                 nrm: nrm.create_view(&Default::default()),
                 vz: vz.create_view(&Default::default()),
                 depth: depth.create_view(&Default::default()),
-                lit: lit.create_view(&Default::default()),
                 out_view: out.create_view(&Default::default()),
                 out,
-                readback,
             });
         }
     }
@@ -457,7 +422,9 @@ impl Gpu {
         self.shadows.as_ref().unwrap().1.clone()
     }
 
-    pub fn render_model(&mut self, p: &Prepared) -> Result<Pixmap> {
+    /// Encode and submit one model render. Call [`Pending::wait`] for the pixels
+    /// after releasing the GPU lock, so other frames can be queued meanwhile.
+    pub fn render_model(&mut self, p: &Prepared) -> Result<Pending> {
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let r = self.render_inner(p);
         let err = pollster::block_on(scope.pop());
@@ -467,18 +434,18 @@ impl Gpu {
         }
     }
 
-    fn render_inner(&mut self, p: &Prepared) -> Result<Pixmap> {
+    fn render_inner(&mut self, p: &Prepared) -> Result<Pending> {
         let scene: &Scene = &p.scene;
         let (dev_w, dev_h, ss) = (p.dev_w as u32, p.dev_h as u32, p.ss as u32);
         let (w, h) = (dev_w * ss, dev_h * ss);
         if scene.tris.is_empty() {
-            return Pixmap::new(dev_w, dev_h).ok_or_else(|| anyhow!("model size"));
+            return Ok(Pending::Ready(Pixmap::new(dev_w, dev_h).ok_or_else(|| anyhow!("model size"))?));
         }
         let t0 = std::time::Instant::now();
         // Shade only the model's screen box; everything else stays the clear colour.
         let [cx0, cy0, cx1, cy1] = p.crop().unwrap_or([0, 0, dev_w, dev_h]);
         if cx1 <= cx0 || cy1 <= cy0 {
-            return Pixmap::new(dev_w, dev_h).ok_or_else(|| anyhow!("model size"));
+            return Ok(Pending::Ready(Pixmap::new(dev_w, dev_h).ok_or_else(|| anyhow!("model size"))?));
         }
         let (cw, ch) = (cx1 - cx0, cy1 - cy0);
         let env_views = self.env_views(&p.env)?;
@@ -576,7 +543,6 @@ impl Gpu {
             contents: bytemuck::bytes_of(&[p.f, p.aspect, p.dist * 0.02, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let down = d.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: None, contents: bytemuck::bytes_of(&[ss, 0, 0, 0]), usage: wgpu::BufferUsages::UNIFORM });
 
         let mut enc = d.create_command_encoder(&Default::default());
         let n_idx = idx.len() as u32;
@@ -677,32 +643,7 @@ impl Gpu {
             entries.push(wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::Sampler(&this.env_samp) });
             let bg = d.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &this.light_bgl, entries: &entries });
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("light"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.lit,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
-            rp.set_scissor_rect(cx0 * ss, cy0 * ss, cw * ss, ch * ss);
-            rp.set_pipeline(&this.light_pipe);
-            rp.set_bind_group(0, &bg, &[]);
-            rp.draw(0..3, 0..1);
-        }
-        // Downsample.
-        {
-            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &this.down_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 22, resource: down.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 23, resource: wgpu::BindingResource::TextureView(&t.lit) },
-                ],
-            });
-            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("down"),
+                label: Some("resolve"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.out_view,
                     depth_slice: None,
@@ -712,38 +653,96 @@ impl Gpu {
                 ..Default::default()
             });
             rp.set_scissor_rect(cx0, cy0, cw, ch);
-            rp.set_pipeline(&this.down_pipe);
+            rp.set_pipeline(&this.light_pipe);
             rp.set_bind_group(0, &bg, &[]);
             rp.draw(0..3, 0..1);
         }
         let crop_row = (cw * 4).div_ceil(256) * 256;
+        let need = (crop_row * ch) as u64;
+        let readback = {
+            let mut pool = this.readbacks.lock().unwrap_or_else(|e| e.into_inner());
+            match pool.iter().position(|b| b.size() >= need) {
+                Some(i) => pool.swap_remove(i),
+                None => d.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("readback"),
+                    // Room for the whole output, so the buffer fits any later crop.
+                    size: need.max(((dev_w * 4).div_ceil(256) * 256 * dev_h) as u64),
+                    usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                    mapped_at_creation: false,
+                }),
+            }
+        };
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo { texture: &t.out, mip_level: 0, origin: wgpu::Origin3d { x: cx0, y: cy0, z: 0 }, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyBufferInfo { buffer: &t.readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(crop_row), rows_per_image: Some(ch) } },
+            wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(crop_row), rows_per_image: Some(ch) } },
             wgpu::Extent3d { width: cw, height: ch, depth_or_array_layers: 1 },
         );
-        this.queue.submit([enc.finish()]);
+        let submission = this.queue.submit([enc.finish()]);
         crate::render::prof("3d:encode+submit", t0);
-        let t1 = std::time::Instant::now();
+        Ok(Pending::Gpu(Box::new(InFlight {
+            device: d.clone(),
+            pool: this.readbacks.clone(),
+            readback,
+            submission,
+            size: (dev_w, dev_h),
+            crop: [cx0, cy0, cw, ch],
+            crop_row,
+        })))
+    }
+}
 
+/// A submitted model render.
+pub enum Pending {
+    Ready(Pixmap),
+    Gpu(Box<InFlight>),
+}
+
+pub struct InFlight {
+    device: wgpu::Device,
+    pool: Arc<Mutex<Vec<wgpu::Buffer>>>,
+    readback: wgpu::Buffer,
+    submission: Option<wgpu::SubmissionIndex>,
+    size: (u32, u32),
+    /// x, y, w, h of the copied box in output pixels.
+    crop: [u32; 4],
+    crop_row: u32,
+}
+
+impl Pending {
+    /// Wait for this render (only this one) and return its pixels. Needs no GPU lock.
+    pub fn wait(self) -> Result<Pixmap> {
+        let f = match self {
+            Pending::Ready(pm) => return Ok(pm),
+            Pending::Gpu(f) => f,
+        };
+        let t1 = std::time::Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
-        t.readback.map_async(wgpu::MapMode::Read, .., move |r| {
+        f.readback.map_async(wgpu::MapMode::Read, .., move |r| {
             let _ = tx.send(r);
         });
-        d.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| anyhow!("poll: {e}"))?;
+        f.device
+            .poll(wgpu::PollType::Wait { submission_index: f.submission.clone(), timeout: None })
+            .map_err(|e| anyhow!("poll: {e}"))?;
         rx.recv().map_err(|_| anyhow!("map callback dropped"))?.map_err(|e| anyhow!("map: {e}"))?;
         crate::render::prof("3d:gpu-run+wait", t1);
+        let (dev_w, dev_h) = f.size;
+        let [cx0, cy0, cw, ch] = f.crop;
         let mut px = vec![0u8; (dev_w * dev_h * 4) as usize];
         {
-            let data = t.readback.get_mapped_range(..).map_err(|e| anyhow!("{e:?}"))?;
+            let data = f.readback.get_mapped_range(..).map_err(|e| anyhow!("{e:?}"))?;
             let (row, crow) = ((dev_w * 4) as usize, (cw * 4) as usize);
             for y in 0..ch as usize {
-                let src = y * crop_row as usize;
+                let src = y * f.crop_row as usize;
                 let dst = (cy0 as usize + y) * row + cx0 as usize * 4;
                 px[dst..dst + crow].copy_from_slice(&data[src..src + crow]);
             }
         }
-        t.readback.unmap();
+        f.readback.unmap();
+        let mut pool = f.pool.lock().unwrap_or_else(|e| e.into_inner());
+        if pool.len() < 8 {
+            pool.push(f.readback);
+        }
+        drop(pool);
         Pixmap::from_vec(px, IntSize::from_wh(dev_w, dev_h).ok_or_else(|| anyhow!("model size"))?).ok_or_else(|| anyhow!("model pixmap"))
     }
 }

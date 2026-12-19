@@ -1,6 +1,6 @@
 // GPU backend for the `model` node: the same passes and shading as the CPU path in
-// model.rs (keep the two in step). Passes: sun shadow maps, G-buffer, lighting,
-// box downsample.
+// model.rs (keep the two in step). Passes: sun shadow maps, G-buffer, resolve
+// (shading and the box downsample in one).
 
 const PI: f32 = 3.14159265;
 
@@ -283,7 +283,20 @@ fn env_brdf(rough: f32, nv: f32) -> vec2<f32> {
     return vec2<f32>(a004 * -1.04 + r.z, a004 * 1.04 + r.w);
 }
 
-fn shade(p: vec3<f32>, n_in: vec3<f32>, m: Material, ao: f32, noise: f32) -> vec3<f32> {
+/// Shadow visibility of every sun at `p` (1 = lit), same as Lighting::sun_vis.
+fn sun_vis(p: vec3<f32>, n: vec3<f32>, noise: f32) -> array<f32, 8> {
+    var out = array<f32, 8>(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+    let n_suns = i32(G.counts.x);
+    for (var i = 0; i < n_suns; i++) {
+        let s = G.suns[i];
+        let layer = i32(s.e.w);
+        if (layer >= 0) { out[i] = visibility(s, layer, p, n, noise); }
+    }
+    return out;
+}
+
+fn shade(p: vec3<f32>, n_in: vec3<f32>, m: Material, ao: f32, vis_in: array<f32, 8>) -> vec3<f32> {
+    var sun_v = vis_in;
     let v = normalize(-p);
     var n = n_in;
     if (dot(n, v) < 0.0) { n = -n; }
@@ -308,9 +321,7 @@ fn shade(p: vec3<f32>, n_in: vec3<f32>, m: Material, ao: f32, noise: f32) -> vec
     let n_suns = i32(G.counts.x);
     for (var i = 0; i < n_suns; i++) {
         let s = G.suns[i];
-        let layer = i32(s.e.w);
-        var vis = 1.0;
-        if (layer >= 0) { vis = visibility(s, layer, p, n, noise); }
+        let vis = sun_v[i];
         let l = s.l.xyz;
         let nl = dot(n, l);
         if (nl <= 0.0 || vis <= 0.0) { continue; }
@@ -404,61 +415,72 @@ fn display(c: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(srgb(c.x), srgb(c.y), srgb(c.z));
 }
 
+// ------------------------------------------------------------------ resolve pass
+
+// One fragment per output pixel: shade its ss x ss G-buffer samples and average.
+// Shadows, AO and the floor are low-frequency, so (as on the CPU) they are
+// evaluated once per output pixel, at its first sample of each kind, and reused.
 @fragment
-fn fs_light(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let px = vec2<i32>(frag.xy);
-    let gx = f32(px.x);
-    let gy = f32(px.y);
-    let noise = ign(gx, gy);
+fn fs_resolve(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+    let ss = i32(G.cam2.x + 0.5);
+    let o = vec2<i32>(frag.xy) * ss;
     let f = G.cam.x;
     let aspect = G.cam.y;
-    let ndc_x = (gx + 0.5) / G.cam.z * 2.0 - 1.0;
-    let ndc_y = 1.0 - (gy + 0.5) / G.cam.w * 2.0;
-    let ray = vec3<f32>(ndc_x * aspect / f, ndc_y / f, -1.0);
-    let vz = textureLoad(g_vz, px, 0).x;
-    let has_model = vz > 0.0;
-    var model_z = 3.4e38;
-    if (has_model) { model_z = vz; }
-
-    if (G.floor.x > 0.5 && ray.y < 0.0 && G.floor.y < 0.0) {
-        let t = G.floor.y / ray.y;
-        if (t < model_z) {
-            let p = ray * t;
-            let unit = G.cam2.w;
-            let rf = length(vec2<f32>(p.x - G.center.x, p.z - G.center.z)) / unit;
-            let fade = 1.0 - smooth01(G.floor.w * 0.5, G.floor.w, rf);
-            if (fade <= 0.0) { return vec4<f32>(0.0); }
-            let up = vec3<f32>(0.0, 1.0, 0.0);
-            let shadow = catcher_shadow(p, up, noise);
-            var ao = 1.0;
-            if (rf < 2.5) { ao = ssao(p, up, noise); }
-            let dark = 1.0 - (1.0 - shadow) * ao;
-            return vec4<f32>(0.0, 0.0, 0.0, clamp(G.floor.z * fade * dark, 0.0, 1.0));
-        }
-    }
-    if (!has_model) { return vec4<f32>(0.0); }
-    let p = ray * model_z;
-    let g = textureLoad(g_nrm, px, 0);
-    let n = normalize(g.xyz);
-    let ao = ssao(p, n, noise);
-    let c = shade(p, n, MATS[u32(g.w + 0.5)], ao, noise);
-    return vec4<f32>(display(c * G.cam2.y), 1.0);
-}
-
-// ------------------------------------------------------------------ downsample pass
-
-struct Down { ss: vec4<u32> };
-@group(0) @binding(22) var<uniform> DS: Down;
-@group(0) @binding(23) var lit: texture_2d<f32>;
-
-@fragment
-fn fs_down(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let ss = i32(DS.ss.x);
-    let o = vec2<i32>(frag.xy) * ss;
     var acc = vec4<f32>(0.0);
-    for (var y = 0; y < ss; y++) {
-        for (var x = 0; x < ss; x++) {
-            acc += textureLoad(lit, o + vec2<i32>(x, y), 0);
+    var have_cache = false;
+    var c_ao = 1.0;
+    var c_vis = array<f32, 8>(1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0);
+    var have_floor = false;
+    var floor_a = 0.0;
+    for (var sy = 0; sy < ss; sy++) {
+        for (var sx = 0; sx < ss; sx++) {
+            let px = o + vec2<i32>(sx, sy);
+            let gx = f32(px.x);
+            let gy = f32(px.y);
+            let noise = ign(gx, gy);
+            let ndc_x = (gx + 0.5) / G.cam.z * 2.0 - 1.0;
+            let ndc_y = 1.0 - (gy + 0.5) / G.cam.w * 2.0;
+            let ray = vec3<f32>(ndc_x * aspect / f, ndc_y / f, -1.0);
+            let vz = textureLoad(g_vz, px, 0).x;
+            let has_model = vz > 0.0;
+            var model_z = 3.4e38;
+            if (has_model) { model_z = vz; }
+
+            var on_floor = false;
+            if (G.floor.x > 0.5 && ray.y < 0.0 && G.floor.y < 0.0) {
+                let t = G.floor.y / ray.y;
+                if (t < model_z) {
+                    on_floor = true;
+                    if (!have_floor) {
+                        have_floor = true;
+                        let p = ray * t;
+                        let unit = G.cam2.w;
+                        let rf = length(vec2<f32>(p.x - G.center.x, p.z - G.center.z)) / unit;
+                        let fade = 1.0 - smooth01(G.floor.w * 0.5, G.floor.w, rf);
+                        if (fade > 0.0) {
+                            let up = vec3<f32>(0.0, 1.0, 0.0);
+                            let shadow = catcher_shadow(p, up, noise);
+                            var ao = 1.0;
+                            if (rf < 2.5) { ao = ssao(p, up, noise); }
+                            let dark = 1.0 - (1.0 - shadow) * ao;
+                            floor_a = clamp(G.floor.z * fade * dark, 0.0, 1.0);
+                        }
+                    }
+                    acc.w += floor_a;
+                }
+            }
+            if (!on_floor && has_model) {
+                let p = ray * model_z;
+                let g = textureLoad(g_nrm, px, 0);
+                let n = normalize(g.xyz);
+                if (!have_cache) {
+                    have_cache = true;
+                    c_ao = ssao(p, n, noise);
+                    c_vis = sun_vis(p, n, noise);
+                }
+                let c = shade(p, n, MATS[u32(g.w + 0.5)], c_ao, c_vis);
+                acc += vec4<f32>(display(c * G.cam2.y), 1.0);
+            }
         }
     }
     return min(acc / f32(ss * ss), vec4<f32>(1.0));

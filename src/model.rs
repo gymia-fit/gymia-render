@@ -829,6 +829,8 @@ pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
         let r = g.render_model(&p);
         drop(g);
         crate::render::prof("3d:gpu-locked", t2);
+        // Wait for the pixels without the lock, so other frames can queue work.
+        let r = r.and_then(crate::gpu::Pending::wait);
         match r {
             Ok(pm) => return Ok(pm),
             Err(e) => crate::gpu::disable(&e),
