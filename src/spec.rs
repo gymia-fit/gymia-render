@@ -317,6 +317,10 @@ pub struct Model {
     /// Per-part overrides keyed by glTF node / mesh name.
     #[serde(default)]
     pub parts: HashMap<String, PartFx>,
+    /// Fog inside the 3D scene: per-pixel distance haze, optional height falloff and
+    /// light shafts from the suns through it (volumetric scattering).
+    #[serde(default)]
+    pub fog: Option<ModelFog>,
     #[serde(default)]
     pub margin: [f32; 4],
 }
@@ -337,6 +341,28 @@ fn rim_strength() -> f32 {
 }
 fn aa() -> u32 {
     2
+}
+
+/// Fog in a model's 3D space. Distances are in bounding-sphere radii.
+#[derive(Deserialize, Clone, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ModelFog {
+    pub color: String,
+    /// Extinction per radius of travel (0.3 = light haze, 2 = thick).
+    pub density: f32,
+    /// Fog starts this far (radii) past the front of the model's bounding sphere.
+    pub start: f32,
+    /// Height falloff: density halves every `height` radii above the model's base (0 = uniform).
+    pub height: f32,
+    /// Light shafts: how much sunlight the fog scatters toward the camera (0 = off).
+    pub scatter: f32,
+    /// Forward scattering 0..0.9 (higher = brighter around the light, like haze toward the moon).
+    pub anisotropy: f32,
+}
+impl Default for ModelFog {
+    fn default() -> Self {
+        ModelFog { color: "#8a93a8".into(), density: 0.5, start: 0.0, height: 0.0, scatter: 0.0, anisotropy: 0.6 }
+    }
 }
 
 /// A light, in view space. `kind: "sun"` (default) shines from `dir` with soft
@@ -386,6 +412,24 @@ pub struct PartFx {
     pub roughness: Option<f32>,
     pub metallic: Option<f32>,
     pub hidden: bool,
+    /// Procedural surface detail, no UVs needed: masonry, rock, slate, wood, metal, ground.
+    pub surface: Option<String>,
+    /// Multiplies the surface's feature size (block, tile, plank).
+    pub surface_scale: Option<f32>,
+    /// Relief strength of `surface` / `normalMap` (1 = default).
+    pub bump: Option<f32>,
+    /// Weathering for `surface`: grime, streaks, moss, rust (0..1, default 0.5).
+    pub wear: Option<f32>,
+    /// An image projected on the part from three sides (triplanar; no UVs needed).
+    pub texture: Option<String>,
+    /// Tangent-space normal map for `texture`.
+    pub normal_map: Option<String>,
+    /// Roughness map for `texture` (green channel, glTF packing).
+    pub rough_map: Option<String>,
+    /// Object units per repeat of `texture` (default 1).
+    pub tex_size: Option<f32>,
+    /// This part glows onto nearby surfaces with its emissive colour (light strength).
+    pub glow: Option<f32>,
 }
 
 /// A playing clip. `time` = seconds into the clip at this frame; `looped`

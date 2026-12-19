@@ -16,6 +16,7 @@ mod encoder;
 mod fx;
 mod gpu;
 mod ibl;
+mod material;
 mod model;
 mod particles;
 mod prefix;
