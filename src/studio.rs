@@ -16,7 +16,7 @@ use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server};
@@ -211,6 +211,8 @@ struct Studio {
     scene: RwLock<Arc<Scene>>,
     /// Serialises project switches with reloads.
     switching: Mutex<()>,
+    /// A scene reload is running (the page shows "Updating preview").
+    reloading: AtomicBool,
     current: RwLock<Option<Loaded>>,
     error: RwLock<Option<String>>,
     version: AtomicU64,
@@ -240,6 +242,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
         opts,
         scene: RwLock::new(scene),
         switching: Mutex::new(()),
+        reloading: AtomicBool::new(false),
         current: RwLock::new(None),
         error: RwLock::new(None),
         version: AtomicU64::new(0),
@@ -500,6 +503,14 @@ impl Studio {
 
     fn reload(&self) {
         let _switch = self.switching.lock().unwrap();
+        self.reloading.store(true, Ordering::SeqCst);
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _done = Done(&self.reloading);
         let sc = self.scene();
         let t = Instant::now();
         let loaded = (|| -> Result<(Spec, Vec<u8>)> {
@@ -619,6 +630,23 @@ impl Studio {
         Ok(self.project_id(&path))
     }
 
+    /// Delete a project: its scene file moves to `.trash/` next to it. The project's assets
+    /// stay, since projects in one folder share them. Deleting the open project opens another.
+    fn delete_project(&self, id: &str) -> Result<()> {
+        let path = self.project_by_id(id).with_context(|| format!("no project {id}"))?;
+        let others: Vec<PathBuf> = self.projects().into_iter().filter(|p| p != &path).collect();
+        let is_open = self.scene().path == path;
+        if is_open && others.is_empty() {
+            bail!("this is the only project; create another one first");
+        }
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        assets::to_trash(&path, &dir.join(".trash"))?;
+        if is_open {
+            self.open(others[0].clone())?;
+        }
+        Ok(())
+    }
+
     /// Paths whose changes trigger a reload.
     fn watched(sc: &Scene) -> Vec<PathBuf> {
         if !sc.is_script() {
@@ -726,6 +754,17 @@ impl Studio {
                     self.reload();
                     Ok(json(serde_json::json!({ "path": path })))
                 })
+            }
+            (Method::Delete, "/api/asset") => {
+                let rel = query_str(&q, "path").unwrap_or_default();
+                assets::delete(&self.asset_root(), &self.scene().out_dir, &rel).map(|_| {
+                    self.reload();
+                    json(self.assets_json())
+                })
+            }
+            (Method::Delete, "/api/projects") => {
+                let id = query_str(&q, "p").unwrap_or_default();
+                self.delete_project(&id).map(|_| json(self.projects_json()))
             }
             (Method::Get, "/api/meta") => Ok(json(self.meta())),
             (Method::Get, "/api/frame") => self.frame(&q),
@@ -862,9 +901,10 @@ impl Studio {
                 "background": l.spec.background,
                 "audioTracks": l.spec.audio.len(),
                 "loadMs": l.load_ms,
+                "reloading": self.reloading.load(Ordering::SeqCst),
                 "error": error,
             }),
-            None => serde_json::json!({ "version": self.version.load(Ordering::SeqCst), "project": project, "ai": ai, "scene": scene, "path": sc.path.display().to_string(), "error": error }),
+            None => serde_json::json!({ "version": self.version.load(Ordering::SeqCst), "project": project, "ai": ai, "scene": scene, "path": sc.path.display().to_string(), "error": error, "reloading": self.reloading.load(Ordering::SeqCst) }),
         }
     }
 
@@ -1081,6 +1121,14 @@ impl ai::Host for Studio {
 
     fn api_key(&self) -> Option<String> {
         self.settings.read().unwrap().anthropic_api_key.clone()
+    }
+
+    fn reference_jpeg(&self, rel: &str) -> Result<Vec<u8>> {
+        let p = assets::resolve(&self.asset_root(), rel)?;
+        if assets::kind(&p) != Some("image") {
+            bail!("{rel} is not an image");
+        }
+        assets::reference_jpeg(&p)
     }
 
     fn assets(&self) -> Vec<(String, String, bool)> {
