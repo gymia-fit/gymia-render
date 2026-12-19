@@ -217,6 +217,14 @@
   .plan li.done { color: var(--faint); }
   .plan li.done i { border-color: var(--ok); background: var(--ok); }
   .plan li.done i::after { content: ""; width: 6px; height: 3px; border: solid #0d0e12; border-width: 0 0 1.5px 1.5px; transform: translateY(-1px) rotate(-45deg); }
+  .plan .files { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 8px; display: grid; gap: 6px; }
+  .plan .file { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .plan .file .nm { flex: 1; min-width: 0; display: grid; }
+  .plan .file .nm b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .plan .file .nm small { color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .plan .file .st { font-size: 12px; color: var(--muted); flex: none; }
+  .plan .file .st.ok { color: var(--ok); }
+  .plan .file button { flex: none; height: 26px; padding: 0 10px; font-size: 12px; }
   .progress { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 12.5px; min-height: 20px; }
   .progress .dim { color: var(--faint); font-variant-numeric: tabular-nums; }
   details.step.result { color: var(--faint); padding-left: 14px; }
@@ -407,6 +415,7 @@
           </ul>
         </div>
       </div>
+      <input type="file" id="planFile" hidden>
       <button class="secondary" id="aiBuild" hidden>Looks good, build it</button>
       <div class="queued" id="aiQueued" hidden><span id="aiQueuedText"></span><button class="tertiary" id="aiUnqueue">Cancel</button></div>
       <div class="chips" id="aiChips" hidden></div>
@@ -528,7 +537,7 @@ const ICONS = {
   audio: '<path d="M9 18a3 3 0 1 1-2-2.8V5l12-2v12a3 3 0 1 1-2-2.8V6.4l-8 1.4z"/>',
 };
 const KIND_NAMES = { model: "3D models", image: "Images", video: "Videos", audio: "Sounds" };
-const KIND_ONE = { model: "3D model", image: "Image", video: "Video", audio: "Sound" };
+const KIND_ONE = { model: "3D model", image: "Image", video: "Video", audio: "Sound", font: "Font" };
 const fmtSize = (b) => b > 1e6 ? `${(b / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`;
 
 const state = {
@@ -1092,6 +1101,7 @@ function updateRenderUi() {
 /* ================= assets ================= */
 async function loadAssets() {
   try { state.assets = (await api("/api/assets")).assets; } catch { state.assets = []; }
+  if (state.ai.planSteps && state.ai.planSteps.length) renderPlan(state.ai.planSteps);
   const list = $("assetList");
   if (!state.assets.length) { list.innerHTML = '<div class="empty-note">No assets yet. Add 3D models, images, videos or sounds.</div>'; return; }
   const refs = state.assets.filter((a) => a.reference);
@@ -1314,7 +1324,9 @@ async function pollAi() {
     state.ai.running = j.running;
     renderAiUsage(j.usage, j.convoUsage);
     state.ai.live = j.live;
-    renderPlan(j.plan || []);
+    state.ai.planAssets = j.planAssets || [];
+    state.ai.planSteps = j.plan || [];
+    renderPlan(state.ai.planSteps);
     aiUi();
   } catch { /* AI off or studio stopped */ }
   if (state.ai.running) state.ai.timer = setTimeout(pollAi, 600);
@@ -1336,6 +1348,30 @@ function showQueued() {
   $("aiQueued").hidden = !state.ai.queued;
   $("aiQueuedText").textContent = state.ai.queued ? `Next: ${state.ai.queued.prompt}` : "";
 }
+// "Add" on a planned file: pick it and save it under the name the scene loads.
+const ACCEPT = { model: ".glb,.gltf,.obj,.stl", image: ".png,.jpg,.jpeg,.webp,.svg", video: ".mp4,.webm,.mov", audio: ".mp3,.wav,.ogg,.m4a", font: ".ttf,.otf,.woff2" };
+let planTarget = null;
+$("aiPlan").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-add]");
+  if (!b) return;
+  planTarget = b.dataset.add;
+  $("planFile").accept = ACCEPT[b.dataset.kind] || "";
+  $("planFile").click();
+});
+$("planFile").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f || !planTarget) return;
+  // Keep the planned folder and name, but the extension of the file the user picked.
+  const ext = f.name.includes(".") ? f.name.split(".").pop().toLowerCase() : "";
+  const path = ext ? planTarget.replace(/\.[^./]+$/, "") + "." + ext : planTarget;
+  try {
+    await api(`/api/asset?path=${encodeURIComponent(path)}`, { method: "POST", body: f });
+    if (path !== planTarget) state.ai.planAssets.forEach((a) => { if (a.path === planTarget) a.path = path; });
+    await loadAssets();
+    renderPlan(state.ai.planSteps || []);
+  } catch (err) { alert(err.message); }
+};
 $("aiBuild").onclick = () => {
   $("aiPrompt").value = "The plan looks good. Build it step by step.";
   $("aiBuild").hidden = true;
@@ -1420,7 +1456,16 @@ function renderPlan(steps) {
   if (!steps.length) { box.hidden = true; return; }
   const done = steps.filter((s) => s.status === "done").length;
   box.hidden = false;
-  box.innerHTML = `<h3><span>Plan</span><span>${done} of ${steps.length}</span></h3><ol>${steps.map((s) => `<li class="${s.status}"><i></i><span>${esc(s.title)}</span></li>`).join("")}</ol>`;
+  $("aiIntro").hidden = true;
+  const have = new Set((state.assets || []).map((a) => a.path));
+  const files = (state.ai.planAssets || []).map((f) => {
+    const ok = have.has(f.path);
+    const st = ok ? '<span class="st ok">In project</span>'
+      : `<button class="secondary" data-add="${esc(f.path)}" data-kind="${esc(f.kind)}">Add${f.required ? "" : " (optional)"}</button>`;
+    return `<div class="file"><span class="nm"><b title="${esc(f.path)}">${esc(f.path.replace(/^.*\//, ""))}</b><small>${esc(KIND_ONE[f.kind] || f.kind)}${f.purpose ? " · " + esc(f.purpose) : ""}</small></span>${st}</div>`;
+  }).join("");
+  box.innerHTML = `<h3><span>Plan</span><span>${done} of ${steps.length}</span></h3><ol>${steps.map((s) => `<li class="${s.status}"><i></i><span>${esc(s.title)}</span></li>`).join("")}</ol>` +
+    (files ? `<div class="files"><h3><span>Files</span><span>${(state.ai.planAssets || []).filter((f) => have.has(f.path)).length} of ${state.ai.planAssets.length} ready</span></h3>${files}</div>` : "");
 }
 // The elapsed time ticks between polls too.
 setInterval(() => { if (state.ai.running && state.ai.live) { state.ai.live.secs += 1; renderProgress(state.ai.live); } }, 1000);

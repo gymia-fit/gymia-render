@@ -93,6 +93,8 @@ struct State {
     live: Option<Live>,
     /// The plan the model set for the current request: (step, status).
     plan: Vec<(String, String)>,
+    /// Files the plan uses: path, kind, whether it is in the project, what it is for.
+    plan_assets: Vec<serde_json::Value>,
 }
 
 /// The step the agent is on and what it is doing in it.
@@ -151,6 +153,7 @@ impl Agent {
             "turns": s.convo.as_ref().map(|(_, m)| m.len()).unwrap_or(0),
             "usage": &s.usage,
             "convoUsage": &s.convo_usage,
+            "planAssets": &s.plan_assets,
             "plan": s.plan.iter().map(|(t, st)| serde_json::json!({ "title": t, "status": st })).collect::<Vec<_>>(),
             "live": s.live.as_ref().filter(|_| s.running).map(|l| serde_json::json!({
                 "step": l.step,
@@ -171,6 +174,7 @@ impl Agent {
         s.convo = None;
         s.log.clear();
         s.plan.clear();
+        s.plan_assets.clear();
         s.usage = Tally::default();
         s.convo_usage = Tally::default();
         s.turn = 0;
@@ -208,6 +212,7 @@ impl Agent {
         s.running = true;
         s.usage = Tally::default();
         s.plan.clear();
+        s.plan_assets.clear();
         s.turn += 1;
         s.cancel = Arc::new(AtomicBool::new(false));
         s.log.push(Entry { kind: "user", text: prompt.clone() });
@@ -317,7 +322,7 @@ impl Agent {
             ));
         }
         if req.kickoff {
-            user.push_str("\n\n<new_project>\nThis project was just created; the request below is what the user wants the video to be. Do not build the whole video yet. In this turn:\n1. Call plan with 3 to 8 steps to build it, all pending.\n2. write_file a short skeleton of the scene that loads: format, length, background, title text and timing, with a clearly named function per step left empty.\n3. Reply in a few short lines: what the video will show, its length and format, which existing assets it will use, and which files the user should add (models, images, music), if any. End by asking the user to approve or change the plan.\nThen stop. When the user approves, build the steps in order, marking each one active and done with plan.\n</new_project>");
+            user.push_str("\n\n<new_project>\nThis project was just created; the request below is what the user wants the video to be. Do not build the whole video yet. In this turn:\n1. Call plan with 3 to 8 steps to build it, all pending, and the assets list: every file the video will use, existing ones and ones the user should add.\n2. write_file a short skeleton of the scene that loads: format, length, background, title text and timing, with a clearly named function per step left empty.\n3. Reply in a few short lines: what the video will show, its length and format, which existing assets it will use, and which files the user should add (models, images, music), if any. End by asking the user to approve or change the plan.\nThen stop. When the user approves, build the steps in order, marking each one active and done with plan.\n</new_project>");
         }
         user.push_str(&format!("\n\n<request>\n{prompt}\n</request>"));
         let refs: Vec<&String> = req.references.iter().take(MAX_REFERENCES).collect();
@@ -462,6 +467,23 @@ impl Agent {
                 return call.error_result("the plan needs at least one step with a title");
             }
             s.plan = steps;
+            if let Some(list) = input["assets"].as_array() {
+                let have: std::collections::HashSet<String> = host.assets().into_iter().map(|(_, p, _)| p).collect();
+                s.plan_assets = list
+                    .iter()
+                    .take(12)
+                    .filter_map(|a| {
+                        let path = a["path"].as_str()?.trim().trim_start_matches("./").replace('\\', "/");
+                        (!path.is_empty() && !path.contains("..")).then(|| serde_json::json!({
+                            "path": path,
+                            "kind": a["kind"].as_str().unwrap_or("image"),
+                            "purpose": a["purpose"].as_str().unwrap_or(""),
+                            "required": a["required"].as_bool().unwrap_or(true),
+                            "have": have.contains(&path),
+                        }))
+                    })
+                    .collect();
+            }
             s.usage.add_tool("plan", 0, false);
             return call.result("The plan is on screen.");
         }
@@ -565,7 +587,12 @@ fn tools() -> Vec<BetaTool> {
             "Show the user your plan as a checklist, and keep it current. Send the whole list every time, each step with its status. Call it first for any request that needs more than a couple of edits, then again whenever a step starts or is done (in the same turn as that step's tool calls).",
             json!({ "type": "object", "properties": { "steps": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "object", "properties": {
                 "title": { "type": "string", "description": "A short step the user understands, e.g. \"Draw the castle walls and towers\"" },
-                "status": { "type": "string", "enum": ["pending", "active", "done"] } }, "required": ["title", "status"], "additionalProperties": false } } },
+                "status": { "type": "string", "enum": ["pending", "active", "done"] } }, "required": ["title", "status"], "additionalProperties": false } },
+                "assets": { "type": "array", "maxItems": 12, "description": "The files the video uses: existing project assets and files the user should add (3D models, images, music, sounds). Leave out to keep the last list.", "items": { "type": "object", "properties": {
+                    "path": { "type": "string", "description": "Path relative to the assets folder; for a file to add, the name the scene will load, e.g. models/castle.glb" },
+                    "kind": { "type": "string", "enum": ["model", "image", "video", "audio", "font"] },
+                    "purpose": { "type": "string", "description": "What it is for, a few words" },
+                    "required": { "type": "boolean", "description": "false when the video works without it" } }, "required": ["path", "kind", "purpose"], "additionalProperties": false } } },
                 "required": ["steps"], "additionalProperties": false }),
         ),
         tool(
