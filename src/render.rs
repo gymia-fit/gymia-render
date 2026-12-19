@@ -370,6 +370,9 @@ impl<'a> Scene<'a> {
                 };
                 m.intersect_path(&path, FillRule::Winding, true, t);
                 sub_mask = Some(m);
+            } else {
+                // An empty clip shows nothing (not everything).
+                return;
             }
         }
         let composite = op < 0.999 && g.children.len() > 1;
