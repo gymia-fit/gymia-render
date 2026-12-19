@@ -840,8 +840,12 @@ impl Lighting<'_> {
             let d = sub(pt.p, p);
             let d2 = dot(d, d) / (self.unit * self.unit);
             let l = normalize(d);
-            let mut k = 1.0 / d2.max(0.01);
+            let mut k = 1.0 / d2.max(if pt.hemi.is_some() { 0.04 } else { 0.01 });
             if let Some(h) = pt.hemi {
+                // Glow lights are small: past where they add under 1% of their power, skip.
+                if d2 > 100.0 * (pt.e[0] + pt.e[1] + pt.e[2]) {
+                    continue;
+                }
                 // Cosine emitter: brightest straight out of the glowing surface.
                 k *= (-dot(h, l)).max(0.0);
                 if k <= 1e-5 {
@@ -875,7 +879,8 @@ impl Lighting<'_> {
         let ds = len / STEPS as f32;
         let (mut t, mut l) = (1.0f32, [0.0f32; 3]);
         // Henyey-Greenstein phase (1 = isotropic): fog glows toward the light.
-        let phase = |cos: f32| (1.0 - fog.g * fog.g) / (1.0 + fog.g * fog.g - 2.0 * fog.g * cos).max(1e-4).powf(1.5);
+        // Capped at 4x isotropic so haze toward the light glows without blowing out.
+        let phase = |cos: f32| ((1.0 - fog.g * fog.g) / (1.0 + fog.g * fog.g - 2.0 * fog.g * cos).max(1e-4).powf(1.5)).min(4.0);
         let sun_phase: Vec<f32> = self.suns.iter().map(|s| phase(dot(s.l, dir))).collect();
         for i in 0..STEPS {
             let q = mul(dir, fog.near + (i as f32 + noise) * ds);
@@ -1156,8 +1161,11 @@ fn glow_lights(scene: &Scene, glows: &[(usize, f32)], unit: f32) -> Vec<PointLig
         if em.iter().all(|v| *v <= 0.0) {
             continue;
         }
-        // Accumulate area-weighted centroid and normal per grid cell.
-        let mut cells: HashMap<(i32, i32, i32), (V3, V3, f32)> = HashMap::new();
+        // Accumulate area-weighted centroid and normal per grid cell. Cells are keyed in
+        // object space (stable while the camera moves) and kept in a sorted map so the
+        // same lights come out every frame.
+        let mut cells: std::collections::BTreeMap<(i32, i32, i32), (V3, V3, f32)> = Default::default();
+        let ocell = cell / scene.obj_scale;
         for (ti, t) in scene.tris.iter().enumerate() {
             if scene.tri_mat[ti] as usize != mi {
                 continue;
@@ -1169,12 +1177,23 @@ fn glow_lights(scene: &Scene, glows: &[(usize, f32)], unit: f32) -> Vec<PointLig
                 continue;
             }
             let ctr = mul(add(add(a, b), c), 1.0 / 3.0);
-            let key = (ctr[0] / cell).floor() as i32;
-            let key = (key, (ctr[1] / cell).floor() as i32, (ctr[2] / cell).floor() as i32);
+            // Object-space key, and the window's own brightness when the mesh tags it
+            // (vertex colour red, as `surface: "window"` reads it): dark windows emit less.
+            let (key_p, bright) = match &scene.attrs {
+                Some(at) => {
+                    let [i, j, k] = t.map(|i| i as usize);
+                    let o = mul(add(add(at.opos[i], at.opos[j]), at.opos[k]), 1.0 / 3.0);
+                    let tagged = at.col[i][0] < 0.999 || at.col[i][1] < 0.999;
+                    (mul(o, 1.0 / ocell), if tagged { (at.col[i][0] * 1.3).max(0.06) } else { 1.0 })
+                }
+                None => (mul(ctr, 1.0 / cell), 1.0),
+            };
+            let key = (key_p[0].floor() as i32, key_p[1].floor() as i32, key_p[2].floor() as i32);
+            let w = area * bright;
             let e = cells.entry(key).or_insert(([0.0; 3], [0.0; 3], 0.0));
-            e.0 = add(e.0, mul(ctr, area));
-            e.1 = add(e.1, mul(normalize(cr), area));
-            e.2 += area;
+            e.0 = add(e.0, mul(ctr, w));
+            e.1 = add(e.1, mul(normalize(cr), w));
+            e.2 += w;
         }
         for (sum_p, sum_n, area) in cells.into_values() {
             let n = normalize(sum_n);
@@ -1186,6 +1205,7 @@ fn glow_lights(scene: &Scene, glows: &[(usize, f32)], unit: f32) -> Vec<PointLig
             out.push((power * (em[0] + em[1] + em[2]), PointLight { p, e, shadow: false, hemi: Some(n) }));
         }
     }
+    // Stable sort: ties keep the cells' sorted order, so the kept set does not flicker.
     out.sort_by(|a, b| b.0.total_cmp(&a.0));
     out.into_iter().take(MAX_GLOW_LIGHTS).map(|x| x.1).collect()
 }

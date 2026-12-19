@@ -1113,12 +1113,27 @@ fn expand(v: &mut serde_json::Value, w: f64, h: f64) -> anyhow::Result<()> {
     match v {
         Value::Array(a) => a.iter_mut().try_for_each(|x| expand(x, w, h)),
         Value::Object(o) => {
-            for x in o.values_mut() {
+            for (k, x) in o.iter_mut() {
+                // The spec-level `post` grade has no `t`: expand it as a post node.
+                if k == "post" {
+                    if let Value::Object(p) = x {
+                        if !p.contains_key("t") {
+                            p.insert("t".into(), "post".into());
+                            expand(x, w, h)?;
+                            if let Value::Object(p) = x {
+                                p.remove("t");
+                            }
+                            continue;
+                        }
+                    }
+                }
                 expand(x, w, h)?;
             }
+            // Only nodes (objects with a `t`) take presets: other objects may have their
+            // own `preset` field (the encoder's x264 preset).
+            let Some(kind) = o.get("t").and_then(Value::as_str).map(str::to_string) else { return Ok(()) };
             let Some(Value::String(name)) = o.get("preset").cloned() else { return Ok(()) };
-            // Post nodes in frames use t:"post"; the spec-level `post` has no t.
-            let kind = o.get("t").and_then(Value::as_str).unwrap_or(if o.contains_key("contrast") || o.contains_key("vignette") { "post" } else { "model" });
+            let kind = kind.as_str();
             let table = presets().get(kind).and_then(Value::as_object);
             let Some(p) = table.and_then(|t| t.get(&name)) else {
                 let names: Vec<&String> = table.map(|t| t.keys().collect()).unwrap_or_default();
@@ -1199,5 +1214,13 @@ mod preset_tests {
         let raw = br#"{"width":10,"height":10,"fps":30,"frames":[[{"t":"particles","preset":"lava"}]]}"#;
         let e = parse(raw).err().expect("must fail").to_string();
         assert!(e.contains("rain") && e.contains("lava"), "{e}");
+    }
+
+    #[test]
+    fn encoder_preset_and_spec_post_preset() {
+        let raw = br#"{"width":10,"height":10,"fps":30,"encode":{"preset":"veryfast"},"post":{"preset":"night"},"frames":[[]]}"#;
+        let s = parse(raw).ok().expect("parses");
+        assert_eq!(s.encode.preset, "veryfast");
+        assert!(s.post.is_some_and(|p| p.vignette > 0.0));
     }
 }

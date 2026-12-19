@@ -1,0 +1,152 @@
+# Dracula's castle for the gymia-render dracula showcase (Sculta-Pipe).
+#   sculta eval --strict --scene --out dracula.glb dracula.sculta
+# Z is up, the gate faces -Y. Gothic fortress on a needle crag: slender towers with
+# needle spires, a great hall and a chapel, a ring wall with machicolations and a
+# broken arched bridge. All detail is geometry (gymia-render ignores textures).
+# Parts: crag, boulders, bridge, walls, battlements, keep, keep_spire, towers, spires,
+#        hall, hall_roof, chapel, chapel_spire, gate, door, windows, sills, trees, poles, flags
+
+_stone = (0.44, 0.42, 0.42)
+_stone_d = (0.33, 0.32, 0.33)
+_slate = (0.13, 0.13, 0.16)
+_rockc = (0.27, 0.26, 0.26)
+_WH = 2.2      # curtain wall height
+
+# ---- the crag: a tall faceted rock needle with a flat top ----
+crag = revolve([(0, -14), (11.0, -14), (9.0, -12.2), (7.2, -9.6), (6.0, -6.8), (5.3, -4.0), (5.4, -1.8), (5.0, -0.4), (4.6, 0), (0, 0)], segs=13)
+  | mat("rock", color=_rockc, roughness=1.0)
+# Jagged rock slabs around the flanks: stretched, tilted low-poly stones.
+boulders = [icosphere(1.0, subdiv=0)
+              | scale(0.7 + 0.8 * rand(i, 3), 0.6 + 0.6 * rand(i, 4), 1.6 + 2.6 * rand(i, 5))
+              | rot(12 * (rand(i, 6) - 0.5), 18 * (rand(i, 8) - 0.5), 360 * rand(i, 9))
+              | move((5.0 + 1.6 * rand(i, 10) + 0.35 * floor(i / 14) * 4) * cos(2 * pi * i / 14 + 0.9 * floor(i / 14)),
+                     (5.0 + 1.6 * rand(i, 10) + 0.35 * floor(i / 14) * 4) * sin(2 * pi * i / 14 + 0.9 * floor(i / 14)),
+                     -1.6 - 3.2 * floor(i / 14) - 1.5 * rand(i, 7))
+            for i in range(42)]
+  | mat("rock", color=_rockc, roughness=1.0)
+
+# ---- curtain wall: an irregular hexagon ring ----
+_out = [(-3.3, -3.1), (2.6, -3.3), (3.9, -0.6), (3.2, 3.0), (-1.6, 3.6), (-3.9, 0.6)]
+_inn = [(-2.95, -2.75), (2.35, -2.95), (3.5, -0.6), (2.9, 2.65), (-1.5, 3.2), (-3.5, 0.55)]
+walls = extrude2d(_out, 0, _WH, holes=[_inn])
+  | cut(box(1.1, 1.4, 1.5, at=(-0.2, -3.2, 0), z0=0))
+  | mat("stone", color=_stone, roughness=0.92)
+
+# Merlons along each wall edge, and a corbel course (machicolations) under them.
+def edge_pts(ax, ay, bx, by, n) = [(ax + (bx - ax) * (k + 0.5) / n, ay + (by - ay) * (k + 0.5) / n, 0) for k in range(n)]
+_E = [(-3.3, -3.1, 2.6, -3.3), (2.6, -3.3, 3.9, -0.6), (3.9, -0.6, 3.2, 3.0), (3.2, 3.0, -1.6, 3.6), (-1.6, 3.6, -3.9, 0.6), (-3.9, 0.6, -3.3, -3.1)]
+_merl = [box(0.24, 0.24, 0.34, at=edge_pts(ax, ay, bx, by, 11), z0=_WH) for (ax, ay, bx, by) in _E]
+_corb = [box(0.16, 0.16, 0.22, at=edge_pts(ax, ay, bx, by, 11), z0=_WH - 0.3) for (ax, ay, bx, by) in _E]
+battlements = [union(_merl), union(_corb)]
+  | mat("stone", color=_stone, roughness=0.92)
+
+# ---- slender round towers: shaft, string courses, corbelled parapet, merlons ----
+def tower(x, y, r, h) = union([cyl(r, h, segs=20, at=(x, y, 0), z0=0),
+                         cyl(r + 0.05, 0.1, segs=20, at=(x, y, 0), z0=h * 0.33),
+                         cyl(r + 0.05, 0.1, segs=20, at=(x, y, 0), z0=h * 0.66),
+                         box(0.14, 0.14, 0.25, at=[(x + (r + 0.07) * cos(k * pi / 6), y + (r + 0.07) * sin(k * pi / 6), 0) for k in range(12)], z0=h - 0.05),
+                         cyl(r + 0.18, 0.22, segs=20, at=(x, y, 0), z0=h + 0.15)])
+def spire(x, y, r, h, s) = union([cone(r + 0.22, 0.0, s, segs=16, at=(x, y, 0), z0=h + 0.37),
+                            sphere(0.07, segs=10, at=(x, y, h + 0.37 + s))])
+_T = [(-3.3, -3.1, 0.62, 5.0, 3.6), (2.6, -3.3, 0.66, 5.6, 4.0), (3.9, -0.6, 0.55, 4.6, 3.2),
+      (3.2, 3.0, 0.6, 5.2, 3.6), (-3.9, 0.6, 0.55, 4.4, 3.0)]
+towers = [tower(x, y, r, h) for (x, y, r, h, s) in _T]
+  | mat("stone", color=_stone, roughness=0.92)
+spires = [spire(x, y, r, h, s) for (x, y, r, h, s) in _T]
+  | mat("slate", color=_slate, roughness=0.45, metallic=0.15)
+
+# ---- the keep: a tall square tower with corner bartizans and a needle spire ----
+_kx = -1.4
+_ky = 1.5
+_KH = 9.5
+keep = [box(2.3, 2.3, _KH, at=(_kx, _ky, 0), z0=0),
+        box(2.5, 2.5, 0.12, at=(_kx, _ky, 0), z0=_KH * 0.4),
+        box(2.5, 2.5, 0.12, at=(_kx, _ky, 0), z0=_KH * 0.7),
+        box(0.16, 0.16, 0.3, at=[(_kx - 1.2 + (i % 8) * 0.343, _ky + (floor(i / 8) * 2 - 1) * 1.2, 0) for i in range(16)], z0=_KH - 0.1),
+        box(0.16, 0.16, 0.3, at=[(_kx + (floor(i / 8) * 2 - 1) * 1.2, _ky - 1.2 + (i % 8) * 0.343, 0) for i in range(16)], z0=_KH - 0.1),
+        cyl(0.34, 2.2, segs=14, at=[(_kx + (i % 2 * 2 - 1) * 1.15, _ky + (floor(i / 2) * 2 - 1) * 1.15, 0) for i in range(4)], z0=_KH - 1.0)]
+  | mat("stone", color=_stone_d, roughness=0.92)
+keep_spire = [cone(1.25, 0.0, 6.0, segs=4, rot=(0, 0, 45), at=(_kx, _ky, 0), z0=_KH),
+              cone(0.42, 0.0, 1.8, segs=12, at=[(_kx + (i % 2 * 2 - 1) * 1.15, _ky + (floor(i / 2) * 2 - 1) * 1.15, 0) for i in range(4)], z0=_KH + 1.2),
+              sphere(0.09, segs=10, at=(_kx, _ky, _KH + 6.0))]
+  | mat("slate", color=_slate, roughness=0.45, metallic=0.15)
+
+# ---- great hall along the east wall, with a steep gabled roof and buttresses ----
+_hx = 1.9
+_hy = 0.2
+hall = [box(1.9, 4.2, 3.6, at=(_hx, _hy, 0), z0=0),
+        box(0.35, 0.3, 3.0, at=[(_hx - 1.05, _hy - 1.7 + i * 1.15, 0) for i in range(4)], z0=0),
+        cyl(0.18, 1.2, segs=8, at=[(_hx + 0.4, _hy - 1.6, 0), (_hx + 0.4, _hy + 1.7, 0)], z0=5.2)]
+  | mat("stone", color=_stone, roughness=0.92)
+hall_roof = extrude2d([(-1.15, 0), (1.15, 0), (0, 2.6)], -2.25, 2.25) | rot(90, 0, 0) | move(_hx, _hy, 3.6)
+  | mat("slate", color=_slate, roughness=0.45, metallic=0.15)
+
+# ---- chapel by the gate, with a tall thin spire ----
+_cx = 0.9
+_cy = -1.9
+chapel = [box(1.3, 1.6, 2.8, at=(_cx, _cy, 0), z0=0), box(0.8, 0.8, 4.6, at=(_cx - 0.35, _cy - 0.5, 0), z0=0)]
+  | mat("stone", color=_stone_d, roughness=0.92)
+chapel_spire = [extrude2d([(-0.8, 0), (0.8, 0), (0, 1.8)], -0.65, 0.65) | rot(90, 0, 0) | move(_cx, _cy + 0.15, 2.8),
+                cone(0.62, 0.0, 3.4, segs=8, rot=(0, 0, 22.5), at=(_cx - 0.35, _cy - 0.5, 0), z0=4.6)]
+  | mat("slate", color=_slate, roughness=0.45, metallic=0.15)
+
+# ---- gatehouse and door ----
+gate = [box(0.6, 1.1, 3.4, at=(-0.95, -3.25, 0), z0=0), box(0.6, 1.1, 3.4, at=(0.55, -3.25, 0), z0=0),
+        box(2.1, 1.1, 0.9, at=(-0.2, -3.25, 0), z0=2.5),
+        box(0.18, 0.18, 0.26, at=[(-1.15 + k * 0.32, -3.85, 0) for k in range(7)], z0=3.4)]
+  | mat("stone", color=_stone_d, roughness=0.92)
+door = box(1.0, 0.1, 1.45, at=(-0.2, -3.0, 0), z0=0) | mat("wood", color=(0.12, 0.07, 0.05), roughness=0.85)
+
+# ---- gothic windows: a pointed-arch recess cut into the wall, leaded glass set back
+# inside it and a stone sill. Placements are (x, y, nx, ny, z): a point on the wall
+# surface, its outward normal and the sill height. Same macros as castle.sculta.
+_WD = 0.2     # recess cutter depth (half of it goes into the wall)
+_WI = 0.075   # glass set back from the wall surface
+def _yaw(nx, ny) = atan2(ny, nx) * 180 / pi + 90
+def win_cut(x, y, nx, ny, z, w, h) = union([box(w, _WD, h, at=(x, y, 0), z0=z, rot=(0, 0, _yaw(nx, ny))),
+                                           box(w * 0.7071, _WD, w * 0.7071, at=(x, y, z + h), rot=(0, 45, _yaw(nx, ny)))])
+# Each pane carries its brightness in its vertex colour (red channel): about one window
+# in four is dark, the rest dim to bright. gymia-render's `surface: "window"` reads it.
+def _seed(x, y, z) = floor(x * 97) + floor(y * 1009) + floor(z * 31)
+def _lit(x, y, z) = 0.04 + 0.96 * clamp((rand(_seed(x, y, z), 5) - 0.25) * 8, 0, 1) * (0.45 + 0.55 * rand(_seed(x, y, z), 6))
+def win_glass(x, y, nx, ny, z, w, h) = union([box(w, 0.03, h, at=(x - nx * _WI, y - ny * _WI, 0), z0=z, rot=(0, 0, _yaw(nx, ny))),
+                                             box(w * 0.7071, 0.03, w * 0.7071, at=(x - nx * _WI, y - ny * _WI, z + h), rot=(0, 45, _yaw(nx, ny)))])
+  | vcolor(color=(_lit(x, y, z), _lit(x, y, z), _lit(x, y, z)))
+def win_sill(x, y, nx, ny, z, w) = box(w * 1.5, 0.14, 0.05, at=(x + nx * 0.02, y + ny * 0.02, 0), z0=z - 0.05, rot=(0, 0, _yaw(nx, ny)))
+
+# Window placements per host.
+def ring(x, y, r, h) = [(x + r * cos(-2.3 + (k % 4) * 0.8), y + r * sin(-2.3 + (k % 4) * 0.8), cos(-2.3 + (k % 4) * 0.8), sin(-2.3 + (k % 4) * 0.8), h * (0.42 + 0.3 * floor(k / 4))) for k in range(8)]
+_tw = ring(-3.3, -3.1, 0.62, 5.0) + ring(2.6, -3.3, 0.66, 5.6) + ring(3.9, -0.6, 0.55, 4.6) + ring(3.2, 3.0, 0.6, 5.2) + ring(-3.9, 0.6, 0.55, 4.4)
+_kw = [(_kx - 0.6 + (i % 3) * 0.6, _ky - 1.15, 0, -1, 2.3 + floor(i / 3) * 2.4) for i in range(9)] + [(_kx + 1.15, _ky - 0.6 + (i % 3) * 0.6, 1, 0, 2.3 + floor(i / 3) * 2.4) for i in range(9)]
+_hw = [(_hx - 0.95, _hy - 1.15 + i * 1.15, -1, 0, 1.0) for i in range(3)]
+_cw = [(_cx, _cy - 0.8, 0, -1, 0.8)]
+
+towers = towers | cut([win_cut(x, y, nx, ny, z, 0.15, 0.36) for (x, y, nx, ny, z) in _tw])
+keep = keep | cut([win_cut(x, y, nx, ny, z, 0.2, 0.62) for (x, y, nx, ny, z) in _kw])
+hall = hall | cut([win_cut(x, y, nx, ny, z, 0.3, 1.2) for (x, y, nx, ny, z) in _hw])
+chapel = chapel | cut([win_cut(x, y, nx, ny, z, 0.38, 1.1) for (x, y, nx, ny, z) in _cw])
+_g1 = [win_glass(x, y, nx, ny, z, 0.17, 0.38) for (x, y, nx, ny, z) in _tw]
+_g2 = [win_glass(x, y, nx, ny, z, 0.22, 0.64) for (x, y, nx, ny, z) in _kw]
+_g3 = [win_glass(x, y, nx, ny, z, 0.32, 1.22) for (x, y, nx, ny, z) in _hw]
+_g4 = [win_glass(x, y, nx, ny, z, 0.4, 1.12) for (x, y, nx, ny, z) in _cw]
+windows = [union(_g1), union(_g2), union(_g3), union(_g4)]
+  | mat("window", color=(0.06, 0.05, 0.05), roughness=0.15, emissive=(1.0, 0.62, 0.3))
+_s1 = [win_sill(x, y, nx, ny, z, 0.15) for (x, y, nx, ny, z) in _tw]
+_s2 = [win_sill(x, y, nx, ny, z, 0.2) for (x, y, nx, ny, z) in _kw + _hw + _cw]
+sills = [union(_s1), union(_s2)] | mat("stone", color=_stone, roughness=0.92)
+
+# ---- broken stone bridge to the gate: deck, two arched piers going down the cliff ----
+_deck = [box(1.5, 6.0, 0.45, at=(-0.2, -6.4, 0), z0=-0.45),
+          box(0.12, 6.0, 0.35, at=[(-0.89, -6.4, 0), (0.49, -6.4, 0)], z0=0)]
+_piers = [box(1.3, 0.9, 12.0, at=(-0.2, -5.6 - k * 2.6, 0), z0=-12.45) for k in range(2)]
+bridge = [union(_deck), union(_piers)]
+  | cut(cyl(0.95, 3, axis=x, segs=20, at=[(-0.2, -6.9, -1.6), (-0.2, -9.5, -1.6)]))
+  | cut(box(3, 1.6, 3, at=(-0.2, -9.7, 0), z0=-1.3))
+  | mat("stone", color=_stone_d, roughness=0.95)
+
+# ---- dead pines on the crag top, banners on the keep ----
+_tp = [(-4.2, -1.6, 0), (3.9, -2.6, 0), (-2.6, -3.9, 0), (4.4, 1.5, 0), (-3.0, 3.3, 0)]
+trees = [cone(0.32, 0.0, 1.5, segs=7, at=_tp, z0=0.3), cyl(0.06, 0.4, segs=6, at=_tp, z0=0)]
+  | mat("pine", color=(0.06, 0.08, 0.06), roughness=0.95)
+poles = cyl(0.03, 1.2, segs=8, at=(_kx, _ky, 0), z0=_KH + 6.0) | mat("iron", color=(0.2, 0.2, 0.22), metallic=1, roughness=0.4)
+flags = box(0.7, 0.03, 0.4, at=(_kx + 0.36, _ky, 0), z0=_KH + 6.75) | mat("banner", color=(0.4, 0.0, 0.05), roughness=0.6)
