@@ -20,7 +20,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const BIN = join(ROOT, "target", "release", process.platform === "win32" ? "gymia-render.exe" : "gymia-render");
+// GR_BIN runs another build (for example main, for a before/after).
+const BIN = process.env.GR_BIN || join(ROOT, "target", "release", process.platform === "win32" ? "gymia-render.exe" : "gymia-render");
 const OUT = join(ROOT, "eval-out");
 
 // Each task: the scene, the request, an optional part (frames), a check on the edited
