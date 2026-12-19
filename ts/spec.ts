@@ -33,6 +33,37 @@ export interface GroupNode extends Fx {
   /** Colour of that light (multiply), e.g. "#c9d6ff" cold moonlight, "#ffd8a8" warm lamp. */
   lightColor?: string;
 }
+/** Particle emitter. Stateless: pass the scene clock in `time` (seconds since the emitter started; negative =
+ *  not started) and every particle's path is computed from it, so any frame renders on its own. Put it inside a
+ *  layer group with `depth` to get parallax/DOF. Not inside `box` (flex) nodes. */
+export interface ParticlesNode extends Fx {
+  t: "particles";
+  time: number; seed?: number;
+  /** Emitter centre; spawn area: point | rect (w x h) | circle (diameter w) | line (w long, across `angle`). */
+  x?: number; y?: number; shape?: "point" | "rect" | "circle" | "line"; w?: number; h?: number;
+  /** Particles per second, and/or a burst of N at time 0. `duration` stops spawning after N s. */
+  rate?: number; burst?: number; duration?: number;
+  /** Lifetime seconds [min, max]. */
+  life?: [number, number];
+  /** Launch speed px/s [min, max], direction deg (0 right, 90 down, -90 up), spread deg (360 = all directions). */
+  speed?: [number, number]; angle?: number; spread?: number;
+  /** Forces: gravity px/s² [x, y], drag per s (gives terminal velocity gravity/drag), constant wind px/s. */
+  gravity?: [number, number]; drag?: number; wind?: [number, number];
+  /** Smooth wandering: amplitude px and frequency Hz (smoke 40/0.4, embers 40/0.8, flames 14/2.5). */
+  turbulence?: number; turbulenceFreq?: number;
+  /** Birth size px [min, max]; size at death as a multiple (0.2 shrinks, 3 grows like smoke). */
+  size?: [number, number]; sizeEnd?: number;
+  /** Colour stops over life, any CSS colour incl. rgba alpha. */
+  colors?: string[];
+  /** Fade in/out as fractions of life. */
+  fadeIn?: number; fadeOut?: number;
+  /** Spin deg/s [min, max]. */
+  spin?: [number, number];
+  /** dot (hard), soft (glowing falloff: flames, smoke, bokeh, snow), square (confetti), spark (streak along motion). */
+  sprite?: "dot" | "soft" | "square" | "spark"; streak?: number;
+  /** "add" = overlaps glow (fire, magic, sparks, light). */
+  blend?: "normal" | "add";
+}
 /** Multiplane camera for one frame: put it FIRST in the frame. Planes (groups with `depth`) are projected
  *  through it (perspective distance 1000 px); nodes without depth stay in screen space (titles, UI). */
 export interface CameraNode {
@@ -112,7 +143,7 @@ export interface ModelNode extends Fx {
   margin?: Quad;
 }
 export interface UseNode { t: "use"; id: string }
-export type Node = GroupNode | CameraNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
+export type Node = GroupNode | CameraNode | ParticlesNode | RectNode | ImageNode | SvgNode | BoxNode | TextNode | VideoNode | ModelNode | UseNode;
 
 export interface AudioTrack { src: string; atMs?: number; volume?: number; envelope?: [number, number][]; trimMs?: number }
 /** `encoder`: "x264" (default), "auto" (first working hardware encoder), "nvenc", "amf", "qsv", "mf" or an ffmpeg encoder name. */

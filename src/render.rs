@@ -101,7 +101,7 @@ impl<'a> Scene<'a> {
             Node::Group(g) => L { w: 0.0, h: 0.0, kind: K::Group(g) },
             Node::Video(v) => L { w: v.w, h: v.h, kind: K::Video(v) },
             Node::Model(m) => L { w: m.w, h: m.h, kind: K::Model(m) },
-            Node::Use { .. } | Node::Camera(_) => L { w: 0.0, h: 0.0, kind: K::Empty },
+            Node::Use { .. } | Node::Camera(_) | Node::Particles(_) => L { w: 0.0, h: 0.0, kind: K::Empty },
         }
     }
 
@@ -325,6 +325,7 @@ impl<'a> Scene<'a> {
                 ctx.cam = Some(c.clone());
                 return;
             }
+            Node::Particles(p) => return crate::particles::paint(p, ctx.pm, ctx.mask.as_ref(), parent, opacity),
             Node::Group(g) if g.depth.is_some() || g.light.is_some() || g.light_color.is_some() => {
                 return self.paint_layer(n, g, ctx, parent, opacity);
             }
@@ -979,7 +980,7 @@ pub fn render_frame(spec: &Spec, scene: &Scene, idx: usize) -> Pixmap {
         let t = std::time::Instant::now();
         scene.paint_root(n, &mut ctx, Transform::identity(), 1.0);
         if prof {
-            let kind = match n { Node::Group(_) => "group", Node::Rect(_) => "rect", Node::Box(_) => "box", Node::Text(_) => "text", Node::Image(_) => "image", Node::Svg(_) => "svg", Node::Video(_) => "video", Node::Model(_) => "model", Node::Use { .. } => "use", Node::Camera(_) => "camera" };
+            let kind = match n { Node::Group(_) => "group", Node::Rect(_) => "rect", Node::Box(_) => "box", Node::Text(_) => "text", Node::Image(_) => "image", Node::Svg(_) => "svg", Node::Video(_) => "video", Node::Model(_) => "model", Node::Use { .. } => "use", Node::Camera(_) => "camera", Node::Particles(_) => "particles" };
             PROF.lock().unwrap().entry(format!("{i}:{kind}")).or_default().push(t.elapsed().as_secs_f64() * 1000.0);
         }
     }
