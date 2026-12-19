@@ -1083,6 +1083,14 @@ impl ai::Host for Studio {
         self.settings.read().unwrap().anthropic_api_key.clone()
     }
 
+    fn reference_jpeg(&self, rel: &str) -> Result<Vec<u8>> {
+        let p = assets::resolve(&self.asset_root(), rel)?;
+        if assets::kind(&p) != Some("image") {
+            bail!("{rel} is not an image");
+        }
+        assets::reference_jpeg(&p)
+    }
+
     fn assets(&self) -> Vec<(String, String, bool)> {
         self.assets_json()["assets"]
             .as_array()

@@ -36,7 +36,10 @@ fn effort() -> BetaEffortLevel {
         _ => BetaEffortLevel::High,
     }
 }
-const MAX_TOKENS: i64 = 16000;
+/// Room for a whole new scene in one tool call (the reply streams, so no request timeout).
+const MAX_TOKENS: i64 = 32000;
+/// Reference images sent with one request.
+const MAX_REFERENCES: usize = 4;
 const MAX_TURNS: usize = 40;
 /// Longest tool output sent back to the model.
 const MAX_TOOL_OUTPUT: usize = 60_000;
@@ -62,6 +65,8 @@ pub trait Host: Send + Sync {
     fn api_key(&self) -> Option<String>;
     /// The project's assets: (kind, path relative to the assets folder, used by the scene).
     fn assets(&self) -> Vec<(String, String, bool)>;
+    /// An image asset (path relative to the assets folder) as a JPEG small enough to send.
+    fn reference_jpeg(&self, rel: &str) -> Result<Vec<u8>>;
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -84,6 +89,22 @@ struct State {
     convo_usage: Tally,
     /// Requests in the conversation so far.
     turn: u32,
+    /// What the running request is doing now, for the progress line.
+    live: Option<Live>,
+    /// The plan the model set for the current request: (step, status).
+    plan: Vec<(String, String)>,
+}
+
+/// The step the agent is on and what it is doing in it.
+struct Live {
+    step: u32,
+    /// `waiting` for the model, `thinking`, `writing` its reply, `calling` a tool (the model
+    /// is still writing the call), or `running` the tool.
+    phase: &'static str,
+    tool: Option<String>,
+    /// Characters the model has written in the current block.
+    chars: usize,
+    since: Instant,
 }
 
 #[derive(Default)]
@@ -103,13 +124,17 @@ pub struct PromptRequest {
     /// The asset the request is about (path relative to the assets folder).
     #[serde(default)]
     asset: Option<String>,
+    /// Images to use as the visual target (paths relative to the assets folder).
+    #[serde(default)]
+    references: Vec<String>,
 }
 
 use anthropic::types::beta::messages::{
     BetaBase64ImageSourceMediaType, BetaCacheControlEphemeral, BetaCacheControlEphemeralTtl, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaImageBlockParam,
     BetaImageBlockParamSource, BetaMessage, BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTextBlockParam,
     BetaThinkingConfigAdaptive, BetaTool, BetaToolInputSchema, BetaToolResultBlockParam, BetaToolResultBlockParamContent,
-    BetaToolResultBlockParamContentItem, BetaToolUseBlock, MessageCreateParams,
+    BetaToolResultBlockParamContentItem, BetaToolUseBlock, MessageCreateParams, BetaContentBlockParam, BetaMessageStreamEvent,
+    BetaContentBlockStartEventContentBlock, BetaContentBlockDelta,
 };
 
 impl Agent {
@@ -123,6 +148,14 @@ impl Agent {
             "turns": s.convo.as_ref().map(|(_, m)| m.len()).unwrap_or(0),
             "usage": &s.usage,
             "convoUsage": &s.convo_usage,
+            "plan": s.plan.iter().map(|(t, st)| serde_json::json!({ "title": t, "status": st })).collect::<Vec<_>>(),
+            "live": s.live.as_ref().filter(|_| s.running).map(|l| serde_json::json!({
+                "step": l.step,
+                "phase": l.phase,
+                "tool": l.tool,
+                "chars": l.chars,
+                "secs": l.since.elapsed().as_secs(),
+            })),
         })
     }
 
@@ -134,6 +167,7 @@ impl Agent {
         }
         s.convo = None;
         s.log.clear();
+        s.plan.clear();
         s.usage = Tally::default();
         s.convo_usage = Tally::default();
         s.turn = 0;
@@ -170,6 +204,7 @@ impl Agent {
         };
         s.running = true;
         s.usage = Tally::default();
+        s.plan.clear();
         s.turn += 1;
         s.cancel = Arc::new(AtomicBool::new(false));
         s.log.push(Entry { kind: "user", text: prompt.clone() });
@@ -216,8 +251,13 @@ impl Agent {
             let messages = std::mem::take(&mut *messages.lock().unwrap());
             s.convo = Some((scene, messages));
             s.running = false;
+            s.live = None;
         });
         Ok(())
+    }
+
+    fn live(&self, step: u32, phase: &'static str, tool: Option<String>) {
+        self.state.lock().unwrap().live = Some(Live { step, phase, tool, chars: 0, since: Instant::now() });
     }
 
     fn push(&self, kind: &'static str, text: impl Into<String>) {
@@ -274,20 +314,59 @@ impl Agent {
             ));
         }
         user.push_str(&format!("\n\n<request>\n{prompt}\n</request>"));
-        messages.lock().unwrap().push(BetaMessageParam::user(user));
+        let refs: Vec<&String> = req.references.iter().take(MAX_REFERENCES).collect();
+        if refs.is_empty() {
+            messages.lock().unwrap().push(BetaMessageParam::user(user));
+        } else {
+            let mut blocks: Vec<BetaContentBlockParam> = vec![];
+            for (i, r) in refs.iter().enumerate() {
+                let jpeg = host.reference_jpeg(r).with_context(|| format!("reference image {r}"))?;
+                blocks.push(BetaTextBlockParam::new(format!("<reference_image path=\"{r}\" n=\"{} of {}\"/>", i + 1, refs.len())).into());
+                blocks.push(BetaImageBlockParam::from_bytes(jpeg, BetaBase64ImageSourceMediaType::Jpeg).into());
+            }
+            user.push_str("\n\nThe images above are reference images the user attached: use them as the visual target for this request.");
+            blocks.push(BetaTextBlockParam::new(user).into());
+            messages.lock().unwrap().push(BetaMessageParam::user(blocks));
+        }
 
         let mut last_text = String::new();
-        for _ in 0..MAX_TURNS {
+        for step in 1..=MAX_TURNS as u32 {
             if cancel.load(Ordering::SeqCst) {
                 return Ok("Stopped.".into());
             }
             let params = self.params(messages.lock().unwrap().clone());
-            let mut reply: BetaMessage = client
-                .beta()
-                .messages()
-                .create(&params)
-                .await
-                .map_err(api_error)?;
+            self.live(step, "waiting", None);
+            // Stream the reply so the panel can show what the model is doing while it writes.
+            let mut stream = client.beta().messages().create_stream(&params).accumulate().await.map_err(api_error)?;
+            while let Some(ev) = stream.try_next().await.map_err(|e| anyhow!("Anthropic API: {e}"))? {
+                match &ev {
+                    BetaMessageStreamEvent::ContentBlockStart(e) => match &e.content_block {
+                        BetaContentBlockStartEventContentBlock::Thinking(_) | BetaContentBlockStartEventContentBlock::RedactedThinking(_) => {
+                            self.live(step, "thinking", None)
+                        }
+                        BetaContentBlockStartEventContentBlock::Text(_) => self.live(step, "writing", None),
+                        BetaContentBlockStartEventContentBlock::ToolUse(t) => self.live(step, "calling", Some(t.name.clone())),
+                        _ => {}
+                    },
+                    BetaMessageStreamEvent::ContentBlockDelta(e) => {
+                        let n = match &e.delta {
+                            BetaContentBlockDelta::InputJson(d) => d.partial_json.len(),
+                            BetaContentBlockDelta::Text(d) => d.text.len(),
+                            _ => 0,
+                        };
+                        if n > 0 {
+                            if let Some(l) = self.state.lock().unwrap().live.as_mut() {
+                                l.chars += n;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                if cancel.load(Ordering::SeqCst) {
+                    return Ok("Stopped.".into()); // Dropping the stream cancels the request.
+                }
+            }
+            let mut reply: BetaMessage = stream.final_message().await.map_err(|e| anyhow!("Anthropic API: {e}"))?;
             {
                 let u = &reply.usage;
                 let thinking = u.output_tokens_details.as_ref().map(|d| d.thinking_tokens).unwrap_or(0);
@@ -316,8 +395,14 @@ impl Agent {
                 Some(BetaStopReason::ToolUse) => {
                     let calls: Vec<BetaToolUseBlock> = reply.tool_uses().cloned().collect();
                     let last_edit = calls.iter().rposition(|c| EDIT_TOOLS.contains(&c.name.as_str()));
-                    let results: Vec<BetaToolResultBlockParam> =
-                        calls.iter().enumerate().map(|(i, c)| self.run_tool(host, c, Some(i) == last_edit)).collect();
+                    let results: Vec<BetaToolResultBlockParam> = calls
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| {
+                            self.live(step, "running", Some(c.name.clone()));
+                            self.run_tool(host, c, Some(i) == last_edit)
+                        })
+                        .collect();
                     let mut m = messages.lock().unwrap();
                     m.push(reply.into());
                     m.push(BetaMessageParam::user(results));
@@ -354,6 +439,26 @@ impl Agent {
 
     fn run_tool(&self, host: &dyn Host, call: &BetaToolUseBlock, check_after: bool) -> BetaToolResultBlockParam {
         let input: serde_json::Value = call.parse_input().unwrap_or(serde_json::Value::Null);
+        if call.name == "plan" {
+            // The plan is shown as a checklist above the log, not as a step.
+            let steps: Vec<(String, String)> = input["steps"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| Some((v["title"].as_str()?.trim().to_string(), v["status"].as_str().unwrap_or("pending").to_string())))
+                        .filter(|(t, _)| !t.is_empty())
+                        .take(10)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut s = self.state.lock().unwrap();
+            if steps.is_empty() {
+                return call.error_result("the plan needs at least one step with a title");
+            }
+            s.plan = steps;
+            s.usage.add_tool("plan", 0, false);
+            return call.result("The plan is on screen.");
+        }
         self.push("tool", describe_call(&call.name, &input));
         let out = exec_tool(host, &call.name, &input).map(|o| match o {
             // Reload once after the turn's last edit and report it with the edit.
@@ -423,12 +528,18 @@ The spec format, as TypeScript types:
 {SPEC_TS}
 </spec_ts>
 
+Plan first when the request is bigger than a couple of edits (a new scene, a new object, several changes): call plan with 3 to 8 short steps the user understands, then work through them in order. Call plan again, in the same turn as a step's tool calls, to mark that step active or done, so the user can follow along. Small requests need no plan.
+
+Build big things in pieces. Keep every tool call's code under about 250 lines: for a new scene, write_file a short working skeleton first, then add one part at a time with codemap_add or edit_code, checking that it loads as you go. One huge file in a single call gets cut off.
+
 Read and edit code only through the codemap tools. They save most of the tokens and steps of reading whole files. Work in few tool calls:
 1. The scene's code map is already in the request. Call codemap_map only for other files (for example a helper the scene imports), and codemap_find for a name you cannot place.
 2. Call codemap_show for every declaration body you must see, several symbols in one call. Never ask for a whole source file.
 3. Make every edit, all of them in one turn when you can: edit_code to change a few lines inside a declaration (the usual case, and the cheapest), codemap_replace only when most of a declaration changes, codemap_add for new code after a declaration. They refuse an edit that would break the syntax. Use write_file only for a new file, or for a file codemap cannot parse (such as a .json spec).
 4. The last edit of a turn reloads the scene and reports whether it still loads; if it does not, fix it. check_scene is only needed when you changed nothing.
 5. Call view_frame on one or two frames that show the change (both in the same turn), and fix what looks wrong (overlaps, text off screen or cut off, unreadable contrast, timing).
+
+Reference images: when the request comes with reference images, treat them as the visual target (shapes, proportions, colours, lighting, composition) and say briefly how the result follows them. They are files in the project's references/ folder; place one in the video itself (as an image) only if the user asks for that.
 
 Keep the scene's existing style, structure and timing unless the user asks to change them. Make the change the user asked for and nothing more. When you finish, reply in one to three short sentences: what changed, and on which frames or seconds to look. No code in the reply."#
     )
@@ -443,6 +554,14 @@ fn tools() -> Vec<BetaTool> {
     use serde_json::json;
     let file = json!({ "type": "string", "description": "Path relative to the scene folder" });
     vec![
+        tool(
+            "plan",
+            "Show the user your plan as a checklist, and keep it current. Send the whole list every time, each step with its status. Call it first for any request that needs more than a couple of edits, then again whenever a step starts or is done (in the same turn as that step's tool calls).",
+            json!({ "type": "object", "properties": { "steps": { "type": "array", "minItems": 1, "maxItems": 10, "items": { "type": "object", "properties": {
+                "title": { "type": "string", "description": "A short step the user understands, e.g. \"Draw the castle walls and towers\"" },
+                "status": { "type": "string", "enum": ["pending", "active", "done"] } }, "required": ["title", "status"], "additionalProperties": false } } },
+                "required": ["steps"], "additionalProperties": false }),
+        ),
         tool(
             "codemap_map",
             "Signatures of every declaration in the given files or folders, with line ranges (`codemap map`).",
@@ -710,20 +829,21 @@ fn first_lines(s: &str, n: usize) -> String {
 /// One line for the UI's log.
 fn describe_call(name: &str, input: &serde_json::Value) -> String {
     let s = |k: &str| input[k].as_str().unwrap_or("").to_string();
+    let list = |k: &str| input[k].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default();
     match name {
-        "codemap_map" => format!("codemap map {}", input["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default()),
-        "codemap_show" => format!("codemap show {} {}", s("file"), input["symbols"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
-        "codemap_find" => format!("codemap find {}", s("name")),
-        "edit_code" => format!("edit {}", s("file")),
-        "codemap_replace" => format!("codemap replace {} {}", s("file"), s("symbol")),
-        "codemap_add" => format!("codemap add {} --after {}", s("file"), s("after")),
-        "write_file" => format!("write {}", s("path")),
-        "read_file" => format!("read {}", s("path")),
-        "check_scene" => "check the scene".into(),
+        "codemap_map" => format!("Reading the outline of {}", list("paths")),
+        "codemap_show" => format!("Reading {} in {}", list("symbols"), s("file")),
+        "codemap_find" => format!("Finding where {} is used", s("name")),
+        "edit_code" => format!("Editing {}", s("file")),
+        "codemap_replace" => format!("Rewriting {} in {}", s("symbol"), s("file")),
+        "codemap_add" => format!("Adding code after {} in {}", s("after"), s("file")),
+        "write_file" => format!("Writing {}", s("path")),
+        "read_file" => format!("Reading {}", s("path")),
+        "check_scene" => "Checking that the scene loads".into(),
         "view_frame" => match (input["frame"].as_u64(), input["seconds"].as_f64()) {
-            (Some(f), _) => format!("look at frame {f}"),
-            (None, Some(t)) => format!("look at {t:.2} s"),
-            _ => "look at frame 0".into(),
+            (Some(f), _) => format!("Looking at frame {f}"),
+            (None, Some(t)) => format!("Looking at {t:.2} s"),
+            _ => "Looking at frame 0".into(),
         },
         other => other.to_string(),
     }
@@ -751,7 +871,7 @@ mod tests {
 
     #[test]
     fn tool_schemas_are_valid() {
-        assert_eq!(tools().len(), 10);
+        assert_eq!(tools().len(), 11);
     }
 
     fn temp(name: &str, text: &str) -> PathBuf {

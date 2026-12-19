@@ -5,6 +5,10 @@ use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Component, Path, PathBuf};
 
 const DEPTH: usize = 4;
+/// Folder for reference images: pictures the AI works from, not part of the video.
+pub const REFERENCES: &str = "references/";
+/// Longest side of a reference image sent to the AI.
+const REFERENCE_SIDE: u32 = 1280;
 const SKIP_DIRS: [&str; 5] = ["node_modules", "target", "dist", "build", "out"];
 
 pub fn kind(p: &Path) -> Option<&'static str> {
@@ -83,7 +87,10 @@ pub fn list(root: &Path, out_dir: &Path, spec_raw: &[u8]) -> Vec<serde_json::Val
     found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)).then(a.2.cmp(&b.2)));
     found
         .into_iter()
-        .map(|(used, kind, path, name, size)| serde_json::json!({ "path": path, "name": name, "kind": kind, "size": size, "used": used }))
+        .map(|(used, kind, path, name, size)| {
+            let reference = path.starts_with(REFERENCES);
+            serde_json::json!({ "path": path, "name": name, "kind": kind, "size": size, "used": used, "reference": reference })
+        })
         .collect()
 }
 
@@ -139,4 +146,17 @@ mod tests {
         assert!(resolve(root, "/etc/x.png").is_err());
         assert!(resolve(root, "").is_err());
     }
+}
+
+/// An image file as a JPEG no larger than `REFERENCE_SIDE` on its longest side.
+pub fn reference_jpeg(p: &Path) -> Result<Vec<u8>> {
+    let img = image::open(p).with_context(|| format!("open {}", p.display()))?;
+    let img = if img.width().max(img.height()) > REFERENCE_SIDE {
+        img.resize(REFERENCE_SIDE, REFERENCE_SIDE, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&img.to_rgb8()).context("encode the reference image")?;
+    Ok(out.into_inner())
 }

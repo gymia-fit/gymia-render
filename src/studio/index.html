@@ -33,7 +33,7 @@
   button { font: inherit; color: inherit; }
   [hidden] { display: none !important; }
   .tabular { font-variant-numeric: tabular-nums; }
-  a { color: var(--accent-2); }
+  a { color: var(--text); text-decoration-color: var(--faint); }
 
   /* buttons */
   .primary {
@@ -50,8 +50,8 @@
   }
   .secondary:hover { background: var(--panel-2); }
   .secondary:active { transform: scale(0.97); }
-  .tertiary { border: 0; background: transparent; color: var(--accent-2); cursor: pointer; padding: 6px 8px; border-radius: 8px; white-space: nowrap; }
-  .tertiary:hover { background: var(--panel-2); }
+  .tertiary { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 6px 8px; border-radius: 8px; white-space: nowrap; }
+  .tertiary:hover { background: var(--panel-2); color: var(--text); }
   .tertiary.danger { color: var(--err); }
   .icon-btn {
     width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 8px;
@@ -60,7 +60,7 @@
   .icon-btn:hover { background: var(--panel-2); }
   .icon-btn:active { transform: scale(0.96); }
   .icon-btn.play { width: 40px; height: 40px; background: var(--panel-2); }
-  .icon-btn.toggled { color: var(--accent-2); background: #8b6cff1f; }
+  .icon-btn.toggled { color: var(--text); background: var(--panel-3); }
   .icon-btn svg { width: 18px; height: 18px; fill: currentColor; }
   :focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 
@@ -70,7 +70,7 @@
     border-bottom: 1px solid var(--line); background: var(--panel); min-width: 0;
   }
   .brand { font-weight: 700; letter-spacing: -0.01em; white-space: nowrap; color: var(--text); text-decoration: none; }
-  .brand span { color: var(--accent-2); }
+  .brand span { color: var(--muted); font-weight: 500; }
   .crumb { display: flex; align-items: center; gap: 10px; min-width: 0; color: var(--text); font-weight: 600; }
   .crumb .sep { color: var(--faint); font-weight: 400; }
   .crumb .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -97,7 +97,7 @@
   .card.new .thumb { border-style: dashed; color: var(--muted); background: transparent; }
   .card.new .thumb span { display: grid; justify-items: center; gap: 8px; }
   .card.new .thumb svg { width: 28px; height: 28px; fill: currentColor; }
-  .card.new:hover .thumb { color: var(--text); border-color: var(--accent); }
+  .card.new:hover .thumb { color: var(--text); border-color: var(--muted); }
   .shimmer { position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, #ffffff08 50%, transparent 70%) var(--panel); background-size: 200% 100%; animation: shimmer 1.3s linear infinite; }
   @keyframes shimmer { to { background-position: -200% 0; } }
   .thumb .fail { color: var(--faint); font-size: 12px; padding: 12px; text-align: center; }
@@ -148,7 +148,7 @@
   .scrub.selecting { cursor: col-resize; }
   .wave { position: absolute; left: 0; top: 4px; width: 100%; height: 20px; pointer-events: none; opacity: 0.9; }
   .track { position: absolute; left: 0; right: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--panel-2); }
-  .fill { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; background: var(--accent); }
+  .fill { position: absolute; left: 0; top: 12px; height: 4px; border-radius: 2px; background: #c9ccd6; }
   .range { position: absolute; top: 2px; height: 24px; border-radius: 5px; background: #f5b54429; border: 1.5px solid var(--warn); pointer-events: none; }
   .ticks { position: absolute; inset: 0; pointer-events: none; }
   .ticks i { position: absolute; top: 20px; width: 1px; height: 5px; background: var(--faint); }
@@ -177,29 +177,54 @@
   .ai-intro { color: var(--muted); padding: 4px 2px; }
   .ai-intro ul { margin: 8px 0 0; padding-left: 18px; color: var(--faint); }
   .msg { padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; }
-  .msg.user { background: #8b6cff26; align-self: flex-end; max-width: 92%; }
+  .msg.user { background: var(--panel-3); align-self: flex-end; max-width: 92%; }
   .msg.assistant { background: var(--panel-2); }
   .msg.error { background: #2a1218; color: #ffd6da; font: 12px/1.5 var(--mono); }
   .step { font: 11.5px/1.45 var(--mono); color: var(--muted); padding: 0 2px; white-space: pre-wrap; word-break: break-word; }
-  .step b { color: var(--accent-2); font-weight: 500; }
+  .step b { color: var(--faint); font-weight: 500; }
   .step.result { color: var(--faint); padding-left: 14px; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--panel-2); color: var(--text); font-size: 12px; }
   .chip.part { background: #f5b5441f; color: var(--warn); }
-  .chip.asset { background: #8b6cff26; color: var(--accent-2); }
+  .chip.asset { background: var(--panel-3); color: var(--text); }
   .chip button { width: 20px; height: 20px; border-radius: 50%; border: 0; background: transparent; color: inherit; cursor: pointer; display: grid; place-items: center; }
   .chip button:hover { background: #ffffff14; }
   .composer { position: relative; }
   .field { width: 100%; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; }
-  .field:focus { outline: none; border-color: var(--accent); }
-  .composer textarea { resize: none; min-height: 84px; max-height: 220px; padding-right: 48px; display: block; line-height: 1.45; }
-  .send { position: absolute; right: 8px; bottom: 8px; width: 34px; height: 34px; border-radius: 9px; border: 0; background: var(--panel-3); color: var(--accent-2); display: grid; place-items: center; cursor: pointer; transition: background-color .12s, transform .12s; }
-  .send:hover { background: #8b6cff33; }
+  .field:focus { outline: none; border-color: #4a5060; }
+  .composer textarea { resize: none; min-height: 84px; max-height: 220px; padding-right: 48px; padding-bottom: 46px; display: block; line-height: 1.45; }
+  .send { position: absolute; right: 8px; bottom: 8px; width: 34px; height: 34px; border-radius: 9px; border: 0; background: var(--panel-3); color: var(--text); display: grid; place-items: center; cursor: pointer; transition: background-color .12s, transform .12s; }
+  .send:hover { background: #2d3240; }
   .send:active { transform: scale(0.96); }
   .send:disabled { color: var(--faint); background: var(--panel-2); cursor: default; }
   .send svg { width: 16px; height: 16px; fill: currentColor; }
   .hint { color: var(--faint); font-size: 12px; display: flex; align-items: center; gap: 6px; min-height: 20px; }
   .hint.err { color: var(--err); }
+  /* plan + progress */
+  .plan { background: var(--panel-2); border-radius: 10px; padding: 10px 12px; display: grid; gap: 6px; }
+  .plan h3 { margin: 0 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); display: flex; justify-content: space-between; }
+  .plan ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+  .plan li { display: flex; gap: 9px; align-items: flex-start; color: var(--muted); line-height: 1.35; }
+  .plan li i { width: 14px; height: 14px; flex: none; margin-top: 2px; border-radius: 50%; border: 1.5px solid var(--faint); display: grid; place-items: center; }
+  .plan li.active { color: var(--text); font-weight: 500; }
+  .plan li.active i { border-color: var(--warn); }
+  .plan li.active i::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); animation: pulse 1s ease-in-out infinite; }
+  .plan li.done { color: var(--faint); }
+  .plan li.done i { border-color: var(--ok); background: var(--ok); }
+  .plan li.done i::after { content: ""; width: 6px; height: 3px; border: solid #0d0e12; border-width: 0 0 1.5px 1.5px; transform: translateY(-1px) rotate(-45deg); }
+  .progress { display: flex; align-items: center; gap: 8px; color: var(--text); font-size: 12.5px; min-height: 20px; }
+  .progress .dim { color: var(--faint); font-variant-numeric: tabular-nums; }
+  details.step.result { color: var(--faint); padding-left: 14px; }
+  details.step.result summary { cursor: pointer; list-style: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  details.step.result summary::-webkit-details-marker { display: none; }
+  details.step.result[open] summary { white-space: normal; }
+  /* reference images */
+  .chip.ref { padding: 3px 4px 3px 3px; }
+  .chip.ref img { width: 26px; height: 26px; border-radius: 6px; object-fit: cover; display: block; }
+  .attach { position: absolute; left: 8px; bottom: 8px; width: 34px; height: 34px; border-radius: 9px; border: 0; background: transparent; color: var(--muted); display: grid; place-items: center; cursor: pointer; }
+  .attach:hover { background: var(--panel-3); color: var(--text); }
+  .attach svg { width: 18px; height: 18px; fill: currentColor; }
+  .composer.drop .field { border-color: var(--muted); border-style: dashed; }
   /* AI usage line */
   .usage-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font: 11.5px/1.5 var(--mono); color: var(--muted); padding: 6px 2px 0; border-top: 1px solid var(--line); }
   .usage-line b { color: var(--text); font-weight: 500; }
@@ -268,7 +293,7 @@
   .preview .audio-art { display: grid; justify-items: center; gap: 18px; padding: 30px 0; color: var(--muted); }
   .preview .audio-art svg { width: 56px; height: 56px; fill: currentColor; }
   .render-progress { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
-  .render-progress div { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  .render-progress div { height: 100%; width: 0; background: #c9ccd6; transition: width .2s; }
   #renderVideo { width: 100%; max-height: 62vh; border-radius: 10px; background: #000; }
   a.primary { display: inline-grid; place-items: center; text-decoration: none; }
 
@@ -366,23 +391,29 @@
         <span id="aiSetupText">Add your Anthropic API key to edit this video by describing the change.</span>
         <button class="secondary" id="aiSetupBtn">Open settings</button>
       </div>
+      <div class="plan" id="aiPlan" hidden></div>
       <div class="ai-log" id="aiLog" aria-live="polite">
         <div class="ai-intro" id="aiIntro">
           Describe a change and the AI edits the video.
           <ul>
+            <li>Add a reference image to show the look you want.</li>
             <li>Select a part on the timeline to change only that part.</li>
-            <li>Open an asset and choose “Change with AI”.</li>
           </ul>
         </div>
       </div>
       <div class="chips" id="aiChips" hidden></div>
       <form class="composer" id="aiForm">
         <textarea class="field" id="aiPrompt" rows="3" placeholder="e.g. Make the title bounce in and turn it orange"></textarea>
+        <button class="attach" id="aiAttach" type="button" title="Add a reference image (or paste / drop one)" aria-label="Add a reference image">
+          <svg viewBox="0 0 24 24"><path d="M19 5v14H5V5zm0-2H5a2 2 0 0 0-2 2v14c0 1.1.9 2 2 2h14a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2m-4.9 8.8-3 3.9L9 13.1 6 17h12z"/></svg>
+        </button>
+        <input type="file" id="aiRefFile" accept=".png,.jpg,.jpeg,.webp" multiple hidden>
         <button class="send" id="aiSend" type="submit" title="Send (Enter)" aria-label="Send">
           <svg viewBox="0 0 24 24"><path d="M3 20.5 21 12 3 3.5v6.6L15 12 3 13.9z"/></svg>
         </button>
       </form>
       <div class="hint" id="aiHint">Enter to send · Shift+Enter for a new line</div>
+      <div class="progress" id="aiProgress" hidden></div>
       <div class="usage-line" id="aiUsage" hidden></div>
       <button class="tertiary" id="aiStop" hidden>Stop</button>
     </div>
@@ -434,6 +465,7 @@
   <div class="dlg-foot">
     <input type="file" id="replaceFile" hidden>
     <button class="secondary left" id="assetReplace">Replace file</button>
+    <button class="secondary" id="assetRef" hidden>Use as reference</button>
     <button class="primary" id="assetAi">Change with AI</button>
   </div>
 </dialog>
@@ -493,7 +525,7 @@ const state = {
   quality: 0.5, blobs: new Map(), inflight: new Map(), drawSeq: 0, clock: null, job: null,
   audioVersion: 0, peaks: null, muted: false, audioOk: false,
   project: null, projects: [], settings: null, assets: [],
-  ai: { since: 0, running: false, timer: 0 }, range: null, selecting: false, assetCtx: null,
+  ai: { since: 0, running: false, timer: 0 }, range: null, selecting: false, assetCtx: null, refs: [],
   pollTimer: 0,
 };
 const audio = new Audio();
@@ -1028,13 +1060,15 @@ async function loadAssets() {
   try { state.assets = (await api("/api/assets")).assets; } catch { state.assets = []; }
   const list = $("assetList");
   if (!state.assets.length) { list.innerHTML = '<div class="empty-note">No assets yet. Add 3D models, images, videos or sounds.</div>'; return; }
-  const groups = ["model", "image", "video", "audio"].map((k) => [k, state.assets.filter((a) => a.kind === k)]).filter(([, a]) => a.length);
+  const refs = state.assets.filter((a) => a.reference);
+  const groups = [["reference", refs], ...["model", "image", "video", "audio"].map((k) => [k, state.assets.filter((a) => a.kind === k && !a.reference)])].filter(([, a]) => a.length);
+  const sub = (a) => a.reference ? (state.refs.includes(a.path) ? "Attached to your next message" : "For the AI to look at") : a.used ? "In the video" : "Not used";
   list.innerHTML = groups.map(([k, items]) => `
-    <div class="asset-group"><h3>${KIND_NAMES[k]}</h3>
+    <div class="asset-group"><h3>${k === "reference" ? "References" : KIND_NAMES[k]}</h3>
       ${items.map((a) => `
         <button class="asset" data-path="${esc(a.path)}" title="${esc(a.name)}">
           <span class="ic">${assetIcon(a)}</span>
-          <span class="nm"><b>${esc(a.name)}</b><small class="${a.used ? "used" : ""}">${a.used ? "In the video" : "Not used"}</small></span>
+          <span class="nm"><b>${esc(a.name)}</b><small class="${a.used && !a.reference ? "used" : ""}">${sub(a)}</small></span>
         </button>`).join("")}
     </div>`).join("");
 }
@@ -1066,7 +1100,12 @@ function openAsset(a) {
   currentAsset = a;
   $("assetTitle").textContent = a.name;
   $("assetMeta").innerHTML = `${KIND_ONE[a.kind]} · ${fmtSize(a.size)} · ${a.used ? '<span class="used">In the video</span>' : "Not used in the video"}`;
-  $("assetAi").hidden = !(state.settings && state.settings.ai);
+  const aiOn = !!(state.settings && state.settings.ai);
+  const isImage = a.kind === "image" && !/\.(hdr|svg|gif)$/i.test(a.path);
+  // A reference picture's one job is to be shown to the AI; any other asset is changed with AI.
+  $("assetAi").hidden = !aiOn || a.reference;
+  $("assetRef").hidden = !aiOn || !isImage;
+  $("assetRef").className = a.reference ? "primary" : "secondary";
   $("replaceFile").accept = "." + a.name.split(".").pop();
   showAssetPreview(a, Date.now());
   $("assetDlg").showModal();
@@ -1121,6 +1160,11 @@ $("replaceFile").onchange = async (e) => {
     $("assetMeta").insertAdjacentHTML("beforeend", " · Replaced");
     loadAssets();
   } catch (err) { alert(err.message); }
+};
+$("assetRef").onclick = () => {
+  if (currentAsset) addRef(currentAsset.path);
+  $("assetDlg").close();
+  $("aiPrompt").focus();
 };
 $("assetAi").onclick = () => {
   state.assetCtx = currentAsset ? currentAsset.path : null;
@@ -1182,6 +1226,7 @@ function renderChips() {
   const chips = [];
   if (state.range && state.meta) chips.push(`<span class="chip part">Part ${fmt(state.range[0] / fps())} – ${fmt((state.range[1] + 1) / fps())}<button data-clear="range" aria-label="Clear part">✕</button></span>`);
   if (state.assetCtx) chips.push(`<span class="chip asset">${esc(state.assetCtx.replace(/^.*\//, ""))}<button data-clear="asset" aria-label="Clear asset">✕</button></span>`);
+  state.refs.forEach((r, i) => chips.push(`<span class="chip ref" title="Reference: ${esc(r)}"><img alt="" src="/api/asset?path=${encodeURIComponent(r)}"><button data-clear="ref" data-i="${i}" aria-label="Remove reference">✕</button></span>`));
   $("aiChips").innerHTML = chips.join("");
   $("aiChips").hidden = !chips.length;
   $("aiPrompt").placeholder = state.range ? "What should change in this part?" : state.assetCtx ? "What should change about this asset?" : "e.g. Make the title bounce in and turn it orange";
@@ -1189,7 +1234,9 @@ function renderChips() {
 $("aiChips").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-clear]");
   if (!b) return;
-  if (b.dataset.clear === "range") { state.range = null; updateTransport(); } else state.assetCtx = null;
+  if (b.dataset.clear === "range") { state.range = null; updateTransport(); }
+  else if (b.dataset.clear === "ref") { state.refs.splice(+b.dataset.i, 1); loadAssets(); }
+  else state.assetCtx = null;
   renderChips();
 });
 function addAiEntry(en) {
@@ -1197,7 +1244,15 @@ function addAiEntry(en) {
   $("aiIntro").hidden = true;
   const div = document.createElement("div");
   if (en.kind === "tool") { div.className = "step"; div.innerHTML = `<b>›</b> ${esc(en.text)}`; }
-  else if (en.kind === "result") { div.className = "step result"; div.textContent = en.text; }
+  else if (en.kind === "result") {
+    const d = document.createElement("details");
+    d.className = "step result";
+    const [first, ...rest] = en.text.split("\n");
+    d.innerHTML = `<summary>${esc(first || "done")}${rest.length ? " …" : ""}</summary>${rest.length ? esc(rest.join("\n")) : ""}`;
+    $("aiLog").appendChild(d);
+    $("aiLog").scrollTop = $("aiLog").scrollHeight;
+    return;
+  }
   else { div.className = `msg ${en.kind === "done" ? "assistant" : en.kind}`; div.textContent = en.text; }
   $("aiLog").appendChild(div);
   $("aiLog").scrollTop = $("aiLog").scrollHeight;
@@ -1209,7 +1264,10 @@ function aiUi() {
   $("aiReset").hidden = running || state.ai.since === 0;
   const hint = $("aiHint");
   hint.className = "hint";
-  hint.innerHTML = running ? '<span class="working"></span>Editing the video…' : "Enter to send · Shift+Enter for a new line";
+  hint.hidden = running;
+  hint.textContent = "Enter to send · Shift+Enter for a new line";
+  $("aiProgress").hidden = !running;
+  if (running) renderProgress(state.ai.live);
 }
 async function pollAi() {
   clearTimeout(state.ai.timer);
@@ -1220,6 +1278,8 @@ async function pollAi() {
     state.ai.since = j.total;
     state.ai.running = j.running;
     renderAiUsage(j.usage, j.convoUsage);
+    state.ai.live = j.live;
+    renderPlan(j.plan || []);
     aiUi();
   } catch { /* AI off or studio stopped */ }
   if (state.ai.running) state.ai.timer = setTimeout(pollAi, 600);
@@ -1228,6 +1288,7 @@ function clearAiLog() {
   [...$("aiLog").children].forEach((c) => { if (c.id !== "aiIntro") c.remove(); });
   $("aiIntro").hidden = false;
   state.ai.since = 0;
+  renderPlan([]);
 }
 async function resetAi() {
   if (state.ai.running) return;
@@ -1241,8 +1302,11 @@ $("aiForm").onsubmit = async (e) => {
   if (!prompt || state.ai.running) return;
   $("aiSend").disabled = true;
   try {
-    await postJson("/api/ai", { prompt, frame: state.frame, range: state.range, asset: state.assetCtx });
+    await postJson("/api/ai", { prompt, frame: state.frame, range: state.range, asset: state.assetCtx, references: state.refs });
     $("aiPrompt").value = "";
+    state.refs = [];
+    renderChips();
+    loadAssets();
     state.ai.running = true;
     aiUi();
     pollAi();
@@ -1257,6 +1321,70 @@ $("aiPrompt").addEventListener("keydown", (e) => {
 });
 $("aiStop").onclick = async () => { await fetch("/api/ai/stop", { method: "POST" }).catch(() => {}); $("aiHint").textContent = "Stopping after this step…"; };
 $("aiReset").onclick = () => resetAi();
+
+/* ---- plan + live progress ---- */
+const TOOL_WORDS = {
+  plan: "Planning", codemap_map: "Reading the code outline", codemap_show: "Reading code", codemap_find: "Searching the code",
+  edit_code: "Editing code", codemap_replace: "Rewriting code", codemap_add: "Adding code", write_file: "Writing a file",
+  read_file: "Reading a file", check_scene: "Checking the scene", view_frame: "Looking at a frame",
+};
+function renderProgress(l) {
+  const box = $("aiProgress");
+  if (!l) { box.innerHTML = '<span class="working"></span>Starting…'; return; }
+  const tool = TOOL_WORDS[l.tool] || l.tool;
+  const what = {
+    waiting: "Waiting for Claude",
+    thinking: "Thinking",
+    writing: "Writing a reply",
+    calling: l.tool === "plan" ? "Writing the plan" : `${tool}${["edit_code", "codemap_replace", "codemap_add", "write_file"].includes(l.tool) ? " — writing it" : ""}`,
+    running: tool,
+  }[l.phase] || "Working";
+  const size = l.chars > 400 ? ` · ${l.chars >= 10000 ? Math.round(l.chars / 1000) : (l.chars / 1000).toFixed(1)}k characters` : "";
+  box.innerHTML = `<span class="working"></span><span>${esc(what)}</span><span class="dim">Step ${l.step}${size} · ${l.secs}s</span>`;
+}
+function renderPlan(steps) {
+  const box = $("aiPlan");
+  if (!steps.length) { box.hidden = true; return; }
+  const done = steps.filter((s) => s.status === "done").length;
+  box.hidden = false;
+  box.innerHTML = `<h3><span>Plan</span><span>${done} of ${steps.length}</span></h3><ol>${steps.map((s) => `<li class="${s.status}"><i></i><span>${esc(s.title)}</span></li>`).join("")}</ol>`;
+}
+// The elapsed time ticks between polls too.
+setInterval(() => { if (state.ai.running && state.ai.live) { state.ai.live.secs += 1; renderProgress(state.ai.live); } }, 1000);
+
+/* ---- reference images ---- */
+function addRef(path) {
+  if (!state.refs.includes(path)) state.refs.push(path);
+  state.refs = state.refs.slice(-4);
+  renderChips();
+  loadAssets();
+}
+async function uploadRefs(files) {
+  for (const f of files) {
+    if (!/^image\/(png|jpeg|webp)$/.test(f.type)) continue;
+    const ext = f.type === "image/png" ? "png" : f.type === "image/webp" ? "webp" : "jpg";
+    const base = (f.name && f.name !== "image.png" ? f.name.replace(/\.[^.]+$/, "") : `pasted-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`)
+      .toLowerCase().replace(/[^a-z0-9-_]+/g, "-").replace(/^-+|-+$/g, "") || "reference";
+    try {
+      const j = await api(`/api/asset?path=${encodeURIComponent(`references/${base}.${ext}`)}`, { method: "POST", body: f });
+      addRef(j.path);
+    } catch (err) { $("aiHint").className = "hint err"; $("aiHint").textContent = err.message; }
+  }
+}
+$("aiAttach").onclick = () => $("aiRefFile").click();
+$("aiRefFile").onchange = (e) => { uploadRefs([...e.target.files]); e.target.value = ""; };
+$("aiPrompt").addEventListener("paste", (e) => {
+  const files = [...(e.clipboardData?.files || [])].filter((f) => f.type.startsWith("image/"));
+  if (files.length) { e.preventDefault(); uploadRefs(files); }
+});
+const composer = $("aiForm");
+composer.addEventListener("dragover", (e) => { if ([...e.dataTransfer.items].some((i) => i.type.startsWith("image/"))) { e.preventDefault(); composer.classList.add("drop"); } });
+composer.addEventListener("dragleave", () => composer.classList.remove("drop"));
+composer.addEventListener("drop", (e) => {
+  composer.classList.remove("drop");
+  const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/"));
+  if (files.length) { e.preventDefault(); uploadRefs(files); }
+});
 
 /* ================= AI token usage ================= */
 const kTok = (n) => n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e4 ? `${Math.round(n / 1e3)}k` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(n);
