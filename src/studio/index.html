@@ -1339,8 +1339,9 @@ function openSettings() {
   $("keyInput").value = "";
   $("keyInput").placeholder = s.hasKey ? `Saved key ${s.keyHint}` : "sk-ant-…";
   $("keyRemove").hidden = !s.hasKey;
-  $("keyHelp").className = "help";
-  $("keyHelp").innerHTML = (s.envKey && !s.hasKey ? "Using the key from your environment. A key saved here takes its place. " : "") +
+  $("keyHelp").className = s.keyProblem ? "help err" : "help";
+  if (s.keyProblem) $("keyHelp").textContent = `The saved key won't work. ${s.keyProblem}`;
+  else $("keyHelp").innerHTML = (s.envKey && !s.hasKey ? "Using the key from your environment. A key saved here takes its place. " : "") +
     'Used by Edit with AI. Saved on this computer only. Create a key at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com</a>.';
   $("codemapRow").innerHTML = s.codemap
     ? '<span class="dot live"></span> Code map tool is ready'

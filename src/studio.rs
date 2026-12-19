@@ -718,7 +718,7 @@ impl Studio {
             (Method::Get, "/api/settings") => Ok(json(self.settings.read().unwrap().public())),
             (Method::Post, "/api/settings") => body_json::<settings::Update>(&mut req).and_then(|u| {
                 let mut st = self.settings.write().unwrap();
-                st.apply(u);
+                st.apply(u)?;
                 settings::save(&st)?;
                 Ok(json(st.public()))
             }),
