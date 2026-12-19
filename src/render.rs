@@ -330,6 +330,15 @@ fn inflate(l: &L) -> f32 {
 
 impl<'a> Scene<'a> {
     pub fn paint_root(&self, n: &'a Node, ctx: &mut Ctx, parent: Transform, opacity: f32) {
+        if !dbg().prof {
+            return self.paint_root_inner(n, ctx, parent, opacity);
+        }
+        let t0 = std::time::Instant::now();
+        self.paint_root_inner(n, ctx, parent, opacity);
+        prof(&format!("node:{}", node_label(self.resolve(n))), t0);
+    }
+
+    fn paint_root_inner(&self, n: &'a Node, ctx: &mut Ctx, parent: Transform, opacity: f32) {
         let n = self.resolve(n);
         match n {
             Node::Camera(c) => {
@@ -739,7 +748,19 @@ fn grad_key(p: &Paint_) -> Vec<String> {
 fn paint_model(ctx: &mut Ctx, t: Transform, m: &Model, op: f32) {
     let dev = raster::transform_scale(&t).max(0.01);
     let (dw, dh) = ((m.w * dev).ceil().max(1.0) as u32, (m.h * dev).ceil().max(1.0) as u32);
-    let pm = match crate::model::render(m, dw, dh) {
+    // Only the part of the model box that lands on the canvas needs shading (an axis-
+    // aligned box hanging off the frame, as hero shots often do).
+    let visible = (t.kx == 0.0 && t.ky == 0.0 && t.sx > 0.0 && t.sy > 0.0).then(|| {
+        let (cw, ch) = (ctx.pm.width() as f32, ctx.pm.height() as f32);
+        let to_model = |v: f32, o: f32, s: f32, max: u32| (((v - o) / s) * dev).clamp(0.0, max as f32);
+        [
+            to_model(0.0, t.tx, t.sx, dw).floor() as u32,
+            to_model(0.0, t.ty, t.sy, dh).floor() as u32,
+            to_model(cw, t.tx, t.sx, dw).ceil() as u32,
+            to_model(ch, t.ty, t.sy, dh).ceil() as u32,
+        ]
+    });
+    let pm = match crate::model::render(m, dw, dh, visible) {
         Ok(pm) => pm,
         Err(e) => {
             eprintln!("warn: model {}: {e:#}", m.src);
@@ -1074,6 +1095,26 @@ fn paint_text(ctx: &mut Ctx, t: Transform, tx: &Text, laid: &Laid, box_w: f32, o
     glyphs_into(ctx, t, tx, laid, box_w, op, None);
 }
 
+/// A short name for a node in GR_PROF timings: a group's layer name, else its kind.
+fn node_label(n: &Node) -> String {
+    match n {
+        Node::Group(g) => g.layer.clone().unwrap_or_else(|| "group".into()),
+        Node::Box(_) => "box".into(),
+        Node::Text(_) => "text".into(),
+        Node::Image(_) => "image".into(),
+        Node::Svg(_) => "svg".into(),
+        Node::Video(_) => "video".into(),
+        Node::Model(_) => "model".into(),
+        Node::Rect(_) => "rect".into(),
+        Node::Path(_) => "path".into(),
+        Node::Particles(_) => "particles".into(),
+        Node::Post(_) => "post".into(),
+        Node::Camera(_) => "camera".into(),
+        Node::Motion(_) => "motion".into(),
+        Node::Use { .. } => "use".into(),
+    }
+}
+
 /// Record a timing under `key` when GR_PROF is set.
 pub fn prof(key: &str, since: std::time::Instant) {
     if dbg().prof {
@@ -1216,7 +1257,9 @@ pub fn finish(spec: &Spec, nodes: &[Node], pm: &mut Pixmap, seed: u64, scale: f3
     });
     let p = p.as_ref();
     if let Some(p) = p.or(spec.post.as_ref()) {
+        let t0 = std::time::Instant::now();
         crate::fx::post(pm, p, seed, scale);
+        prof("post", t0);
     }
 }
 

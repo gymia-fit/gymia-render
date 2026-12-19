@@ -769,6 +769,8 @@ pub(crate) struct Prepared {
     pub exposure: f32,
     /// Sky occlusion for the shadow catcher.
     pub sky: bool,
+    /// The part of the output that is on the canvas, `[x0, y0, x1, y1)`; None = all.
+    pub visible: Option<[u32; 4]>,
 }
 
 impl Prepared {
@@ -778,6 +780,18 @@ impl Prepared {
     /// inside. `None` = the whole output (a vertex behind the camera, or the box
     /// covers nearly all of it anyway).
     pub fn crop(&self) -> Option<[u32; 4]> {
+        let b = self.model_box();
+        match (b, self.visible) {
+            (b, None) => b,
+            (None, Some(v)) => Some(v),
+            (Some(b), Some(v)) => {
+                let o = [b[0].max(v[0]), b[1].max(v[1]), b[2].min(v[2]), b[3].min(v[3])];
+                Some(if o[2] <= o[0] || o[3] <= o[1] { [0, 0, 0, 0] } else { o })
+            }
+        }
+    }
+
+    fn model_box(&self) -> Option<[u32; 4]> {
         let (wf, hf) = (self.dev_w as f32, self.dev_h as f32);
         let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
         let mut add = |p: V3| -> bool {
@@ -817,9 +831,10 @@ impl Prepared {
 
 /// Render `m` into a `dev_w` × `dev_h` premultiplied RGBA pixmap, on the GPU when
 /// one is available (see `crate::gpu`), else on the CPU. Both give the same image.
-pub fn render(m: &Model, dev_w: u32, dev_h: u32) -> Result<Pixmap> {
+pub fn render(m: &Model, dev_w: u32, dev_h: u32, visible: Option<[u32; 4]>) -> Result<Pixmap> {
     let t0 = std::time::Instant::now();
-    let p = prepare(m, dev_w, dev_h)?;
+    let mut p = prepare(m, dev_w, dev_h)?;
+    p.visible = visible;
     crate::render::prof("3d:prepare", t0);
     if let Some(gpu) = crate::gpu::get() {
         let t1 = std::time::Instant::now();
@@ -909,6 +924,11 @@ fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
     let mut points = vec![];
     for l in &lights {
         let e = mul(l.color.as_deref().map(hex_linear).unwrap_or([1.0; 3]), l.strength);
+        // A light at zero strength (a lightning flash between strikes) adds nothing:
+        // skip its shadow map and its shading.
+        if l.strength <= 0.0 {
+            continue;
+        }
         if l.kind == "point" {
             let p = l.pos.unwrap_or([-1.5, 2.0, 2.0]);
             points.push(PointLight { p: add(center, mul(p, unit)), e });
@@ -942,6 +962,7 @@ fn prepare(m: &Model, dev_w: u32, dev_h: u32) -> Result<Prepared> {
         view: parse_view(&m.view),
         exposure: m.exposure,
         sky: m.floor.is_some() && m.shadows,
+        visible: None,
     })
 }
 
@@ -956,6 +977,7 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
     let (ss, dev_w, dev_h, f, aspect, dist, unit, center) = (pr.ss, pr.dev_w, pr.dev_h, pr.f, pr.aspect, pr.dist, pr.unit, pr.center);
     let (w, h) = (dev_w * ss, dev_h * ss);
     let (wf, hf) = (w as f32, h as f32);
+    let t_sh = std::time::Instant::now();
     let suns = pr
         .suns
         .iter()
@@ -971,6 +993,8 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
         unit,
         sky: if pr.sky { ShadowMap::build([0.0, 1.0, 0.0], SKY_TAN_HALF, scene, SKY_MAP) } else { None },
     };
+    crate::render::prof("3d:cpu-shadowmaps", t_sh);
+    let t_gb = std::time::Instant::now();
     // 3. G-buffer.
     let n = w * h;
     let mut iz_buf = vec![0.0f32; n]; // 1/depth: larger = closer; 0 = empty
@@ -987,6 +1011,19 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
             [(x * 0.5 + 0.5) * wf, (0.5 - y * 0.5) * hf, iz]
         })
         .collect();
+    // Rasterise only around what will be shaded (plus a margin that SSAO samples read).
+    let (gx0, gy0, gx1, gy1) = match pr.visible {
+        Some(v) => {
+            let m: u32 = 32;
+            (
+                (v[0].saturating_sub(m) as usize * ss) as f32,
+                (v[1].saturating_sub(m) as usize * ss) as f32,
+                (((v[2] + m) as usize).min(dev_w) * ss) as f32 - 1.0,
+                (((v[3] + m) as usize).min(dev_h) * ss) as f32 - 1.0,
+            )
+        }
+        None => (0.0, 0.0, wf - 1.0, hf - 1.0),
+    };
     for (ti, t) in scene.tris.iter().enumerate() {
         let [a, b, c] = t.map(|i| i as usize);
         if scene.pos[a][2] > -near || scene.pos[b][2] > -near || scene.pos[c][2] > -near {
@@ -999,10 +1036,10 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
             continue;
         }
         let inv_area = 1.0 / area;
-        let x0 = pa[0].min(pb[0]).min(pc[0]).floor().max(0.0) as i32;
-        let x1 = pa[0].max(pb[0]).max(pc[0]).ceil().min(wf - 1.0) as i32;
-        let y0 = pa[1].min(pb[1]).min(pc[1]).floor().max(0.0) as i32;
-        let y1 = pa[1].max(pb[1]).max(pc[1]).ceil().min(hf - 1.0) as i32;
+        let x0 = pa[0].min(pb[0]).min(pc[0]).floor().max(gx0) as i32;
+        let x1 = pa[0].max(pb[0]).max(pc[0]).ceil().min(gx1) as i32;
+        let y0 = pa[1].min(pb[1]).min(pc[1]).floor().max(gy0) as i32;
+        let y1 = pa[1].max(pb[1]).max(pc[1]).ceil().min(gy1) as i32;
         if x1 < x0 || y1 < y0 {
             continue;
         }
@@ -1032,6 +1069,8 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
         }
     }
 
+    crate::render::prof("3d:cpu-gbuffer", t_gb);
+    let t_sd = std::time::Instant::now();
     // 4-6. Light every sample, view-transform, downsample.
     let ssao = Ssao {
         iz: &iz_buf,
@@ -1060,6 +1099,38 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
             // output pixel (at its first sample of each kind) and reuse.
             let mut cached: Option<(f32, [f32; MAX_SUNS])> = None;
             let mut floor_alpha: Option<f32> = None;
+            // Interior pixels (every sample on one material with nearly the same normal)
+            // are shaded once: lighting barely varies inside a pixel, so supersampling
+            // only pays at silhouettes, creases and material edges.
+            if let Some((k, nn)) = uniform_pixel(&mat_buf, &nrm_buf, &iz_buf, x, y, ss, w) {
+                // The shadow-catcher floor can cover part of a pixel in front of the model.
+                let floor_in_front = floor.is_some_and(|(fy, _, _)| {
+                    fy < 0.0
+                        && (0..ss * ss).any(|s| {
+                            let (gx, gy) = (x * ss + s % ss, y * ss + s / ss);
+                            let ry = (1.0 - (gy as f32 + 0.5) / hf * 2.0) / f;
+                            let kk = gy * w + gx;
+                            ry < 0.0 && fy / ry < 1.0 / iz_buf[kk]
+                        })
+                });
+                if !floor_in_front {
+                    let (gx, gy) = (k % w, k / w);
+                    let noise = ign(gx as f32, gy as f32);
+                    let ndc_x = (gx as f32 + 0.5) / wf * 2.0 - 1.0;
+                    let ndc_y = 1.0 - (gy as f32 + 0.5) / hf * 2.0;
+                    let p = mul([ndc_x * aspect / f, ndc_y / f, -1.0], 1.0 / iz_buf[k]);
+                    let ao = ssao.visibility(p, nn, noise);
+                    let vis = lighting.sun_vis(p, nn, noise);
+                    let c = lighting.shade(p, nn, &scene.mats[mat_buf[k] as usize], ao, &vis);
+                    let d = display(mul(c, exposure), view);
+                    let o = x * 4;
+                    row[o] = (d[0] * 255.0 + 0.5) as u8;
+                    row[o + 1] = (d[1] * 255.0 + 0.5) as u8;
+                    row[o + 2] = (d[2] * 255.0 + 0.5) as u8;
+                    row[o + 3] = 255;
+                    continue;
+                }
+            }
             for sy in 0..ss {
                 for sx in 0..ss {
                     let (gx, gy) = (x * ss + sx, y * ss + sy);
@@ -1112,12 +1183,66 @@ fn render_cpu(pr: &Prepared) -> Result<Pixmap> {
             row[o + 3] = (acc[3] * inv_n * 255.0 + 0.5).min(255.0) as u8;
         }
     });
+    crate::render::prof("3d:cpu-shade", t_sd);
     Pixmap::from_vec(out, IntSize::from_wh(dev_w as u32, dev_h as u32).ok_or_else(|| anyhow!("model size"))?).ok_or_else(|| anyhow!("model pixmap"))
+}
+
+/// When all `ss`×`ss` samples of output pixel (x, y) hit the same material with normals
+/// within about 4° and no depth break, the sample to shade it with.
+fn uniform_pixel(mat: &[u8], nrm: &[[i16; 2]], iz: &[f32], x: usize, y: usize, ss: usize, w: usize) -> Option<(usize, V3)> {
+    if ss == 1 {
+        return None;
+    }
+    let k0 = y * ss * w + x * ss;
+    let m0 = mat[k0];
+    if m0 == EMPTY {
+        return None;
+    }
+    let n0 = oct_decode(nrm[k0]);
+    let (z0, mut zmin, mut zmax) = (iz[k0], iz[k0], iz[k0]);
+    for sy in 0..ss {
+        for sx in 0..ss {
+            let k = (y * ss + sy) * w + x * ss + sx;
+            if mat[k] != m0 || (nrm[k] != nrm[k0] && dot(oct_decode(nrm[k]), n0) < 0.9975) {
+                return None;
+            }
+            zmin = zmin.min(iz[k]);
+            zmax = zmax.max(iz[k]);
+        }
+    }
+    // A depth jump inside the pixel is an occlusion edge even on one material.
+    if (zmax - zmin) > z0 * 0.01 {
+        return None;
+    }
+    // The first sample: where the per-sample path also evaluates shadows and AO.
+    Some((k0, n0))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn uniform_pixel_detects_edges() {
+        let up = oct_encode([0.0, 0.0, 1.0]);
+        // 2x2 samples, one output pixel.
+        let mat = vec![0u8; 4];
+        let nrm = vec![up; 4];
+        let iz = vec![1.0f32; 4];
+        assert!(uniform_pixel(&mat, &nrm, &iz, 0, 0, 2, 2).is_some());
+        let mut mat2 = mat.clone();
+        mat2[3] = 1;
+        assert!(uniform_pixel(&mat2, &nrm, &iz, 0, 0, 2, 2).is_none(), "material edge");
+        let mut nrm2 = nrm.clone();
+        nrm2[1] = oct_encode(normalize([1.0, 0.0, 1.0]));
+        assert!(uniform_pixel(&mat, &nrm2, &iz, 0, 0, 2, 2).is_none(), "crease");
+        let mut iz2 = iz.clone();
+        iz2[2] = 0.5;
+        assert!(uniform_pixel(&mat, &nrm, &iz2, 0, 0, 2, 2).is_none(), "depth break");
+        let mut mat3 = mat.clone();
+        mat3[0] = EMPTY;
+        assert!(uniform_pixel(&mat3, &nrm, &iz, 0, 0, 2, 2).is_none(), "coverage edge");
+    }
 
     #[test]
     fn euler_identity_and_quarter_turn() {
