@@ -27,6 +27,9 @@ wgpu = "31"
 pollster = "1"
 bytemuck = { version = "1", features = ["derive"] }
 half = { version = "2", features = ["bytemuck"] }
+# The studio's AI prompt (`ai` feature).
+anthropic = { version = "0.3.0", optional = true, default-features = false, features = ["rustls"] }
+tokio = { version = "1.54.2", features = ["rt"], optional = true }
 
 [profile.release]
 opt-level = 3
@@ -36,3 +39,8 @@ debug = false
 
 [profile.dev]
 opt-level = 2
+
+[features]
+default = ["ai"]
+# The studio's AI prompt: edits scenes with Claude (Anthropic API) through codemap.
+ai = ["dep:anthropic", "dep:tokio"]
