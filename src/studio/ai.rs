@@ -17,6 +17,25 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use super::usage::{self, Record, Tally};
 
 const MODEL: &str = "claude-opus-5-5";
+/// Tools that change a file: after the last one in a turn the harness reloads the scene
+/// and returns the result with it, so the model needs no separate check step.
+const EDIT_TOOLS: [&str; 4] = ["edit_code", "codemap_replace", "codemap_add", "write_file"];
+
+/// The model, `GYMIA_AI_MODEL` to compare another one.
+fn model() -> String {
+    std::env::var("GYMIA_AI_MODEL").ok().filter(|m| !m.trim().is_empty()).unwrap_or_else(|| MODEL.into())
+}
+
+/// Thinking effort, `GYMIA_AI_EFFORT` (low, medium, high, xhigh, max) to compare levels.
+fn effort() -> BetaEffortLevel {
+    match std::env::var("GYMIA_AI_EFFORT").unwrap_or_default().trim() {
+        "low" => BetaEffortLevel::Low,
+        "medium" => BetaEffortLevel::Medium,
+        "xhigh" => BetaEffortLevel::XHigh,
+        "max" => BetaEffortLevel::Max,
+        _ => BetaEffortLevel::High,
+    }
+}
 const MAX_TOKENS: i64 = 16000;
 const MAX_TURNS: usize = 40;
 /// Longest tool output sent back to the model.
@@ -87,7 +106,7 @@ pub struct PromptRequest {
 }
 
 use anthropic::types::beta::messages::{
-    BetaBase64ImageSourceMediaType, BetaCacheControlEphemeral, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaImageBlockParam,
+    BetaBase64ImageSourceMediaType, BetaCacheControlEphemeral, BetaCacheControlEphemeralTtl, BetaContentBlock, BetaEffortLevel, BetaFallbacksParam, BetaImageBlockParam,
     BetaImageBlockParamSource, BetaMessage, BetaMessageParam, BetaOutputConfig, BetaStopReason, BetaTextBlockParam,
     BetaThinkingConfigAdaptive, BetaTool, BetaToolInputSchema, BetaToolResultBlockParam, BetaToolResultBlockParamContent,
     BetaToolResultBlockParamContentItem, BetaToolUseBlock, MessageCreateParams,
@@ -272,11 +291,13 @@ impl Agent {
             {
                 let u = &reply.usage;
                 let thinking = u.output_tokens_details.as_ref().map(|d| d.thinking_tokens).unwrap_or(0);
+                let write_1h = u.cache_creation.as_ref().map(|c| c.ephemeral_1h_input_tokens).unwrap_or(0);
                 self.state.lock().unwrap().usage.add_call(
                     reply.model.as_str(),
                     u.input_tokens,
                     u.cache_read_input_tokens.unwrap_or(0),
                     u.cache_creation_input_tokens.unwrap_or(0),
+                    write_1h,
                     u.output_tokens,
                     thinking,
                 );
@@ -294,7 +315,9 @@ impl Agent {
             match reply.stop_reason.clone() {
                 Some(BetaStopReason::ToolUse) => {
                     let calls: Vec<BetaToolUseBlock> = reply.tool_uses().cloned().collect();
-                    let results: Vec<BetaToolResultBlockParam> = calls.iter().map(|c| self.run_tool(host, c)).collect();
+                    let last_edit = calls.iter().rposition(|c| EDIT_TOOLS.contains(&c.name.as_str()));
+                    let results: Vec<BetaToolResultBlockParam> =
+                        calls.iter().enumerate().map(|(i, c)| self.run_tool(host, c, Some(i) == last_edit)).collect();
                     let mut m = messages.lock().unwrap();
                     m.push(reply.into());
                     m.push(BetaMessageParam::user(results));
@@ -313,10 +336,13 @@ impl Agent {
     }
 
     fn params(&self, messages: Vec<BetaMessageParam>) -> MessageCreateParams {
-        let mut p = MessageCreateParams::new(MODEL, messages, MAX_TOKENS)
-            .system([BetaTextBlockParam::new(system_prompt())])
+        // Tools and the system prompt are the same on every request: cache them for an hour so
+        // new chats and requests after a pause read them instead of writing them again.
+        let system = BetaTextBlockParam::new(system_prompt()).cache_control(BetaCacheControlEphemeral::new().ttl(BetaCacheControlEphemeralTtl::OneHour));
+        let mut p = MessageCreateParams::new(model(), messages, MAX_TOKENS)
+            .system([system])
             .thinking(BetaThinkingConfigAdaptive::new())
-            .output_config(BetaOutputConfig::new().effort(BetaEffortLevel::High))
+            .output_config(BetaOutputConfig::new().effort(effort()))
             .cache_control(BetaCacheControlEphemeral::new())
             .add_beta("server-side-fallback-2026-07-01")
             .fallbacks(BetaFallbacksParam::Default);
@@ -326,10 +352,18 @@ impl Agent {
         p
     }
 
-    fn run_tool(&self, host: &dyn Host, call: &BetaToolUseBlock) -> BetaToolResultBlockParam {
+    fn run_tool(&self, host: &dyn Host, call: &BetaToolUseBlock, check_after: bool) -> BetaToolResultBlockParam {
         let input: serde_json::Value = call.parse_input().unwrap_or(serde_json::Value::Null);
         self.push("tool", describe_call(&call.name, &input));
-        match exec_tool(host, &call.name, &input) {
+        let out = exec_tool(host, &call.name, &input).map(|o| match o {
+            // Reload once after the turn's last edit and report it with the edit.
+            Output::Text(t) if check_after => Output::Text(match host.check() {
+                Ok(c) => format!("{t}\nscene reloaded: {c}"),
+                Err(e) => format!("{t}\nTHE SCENE NO LONGER LOADS, fix it:\n{e:#}"),
+            }),
+            o => o,
+        });
+        match out {
             Ok(Output::Text(t)) => {
                 self.push("result", first_lines(&t, 6));
                 let t = clip(t);
@@ -392,9 +426,9 @@ The spec format, as TypeScript types:
 Read and edit code only through the codemap tools. They save most of the tokens and steps of reading whole files. Work in few tool calls:
 1. The scene's code map is already in the request. Call codemap_map only for other files (for example a helper the scene imports), and codemap_find for a name you cannot place.
 2. Call codemap_show for every declaration body you must see, several symbols in one call. Never ask for a whole source file.
-3. Make every edit: codemap_replace for a changed declaration, codemap_add for new code after a declaration. Both refuse an edit that would break the syntax. Use write_file only for a new file, or for a file codemap cannot parse (such as a .json spec).
-4. Call check_scene. If the scene fails to load, fix it and check again.
-5. Call view_frame on one or two frames that show the change, and fix what looks wrong (overlaps, text off screen or cut off, unreadable contrast, timing).
+3. Make every edit, all of them in one turn when you can: edit_code to change a few lines inside a declaration (the usual case, and the cheapest), codemap_replace only when most of a declaration changes, codemap_add for new code after a declaration. They refuse an edit that would break the syntax. Use write_file only for a new file, or for a file codemap cannot parse (such as a .json spec).
+4. The last edit of a turn reloads the scene and reports whether it still loads; if it does not, fix it. check_scene is only needed when you changed nothing.
+5. Call view_frame on one or two frames that show the change (both in the same turn), and fix what looks wrong (overlaps, text off screen or cut off, unreadable contrast, timing).
 
 Keep the scene's existing style, structure and timing unless the user asks to change them. Make the change the user asked for and nothing more. When you finish, reply in one to three short sentences: what changed, and on which frames or seconds to look. No code in the reply."#
     )
@@ -423,6 +457,11 @@ fn tools() -> Vec<BetaTool> {
             "codemap_find",
             "Where a name is declared and every line that references it (`codemap find`).",
             json!({ "type": "object", "properties": { "name": { "type": "string" }, "dir": { "type": "string", "description": "Folder relative to the scene folder; default the scene folder" } }, "required": ["name"], "additionalProperties": false }),
+        ),
+        tool(
+            "edit_code",
+            "Change part of a code file: replace `old`, an exact snippet that occurs once in the file (a few lines, enough to be unique), with `new`. Prefer this to codemap_replace for any change smaller than the whole declaration. Refuses an edit that breaks the file's syntax. Reloads the scene and reports whether it still loads.",
+            json!({ "type": "object", "properties": { "file": file, "old": { "type": "string", "description": "Exact text from the file, as codemap_show printed it" }, "new": { "type": "string" } }, "required": ["file", "old", "new"], "additionalProperties": false }),
         ),
         tool(
             "codemap_replace",
@@ -496,6 +535,10 @@ fn exec_tool(host: &dyn Host, name: &str, input: &serde_json::Value) -> Result<O
             };
             codemap(&["find", str_arg(input, "name")?, &d], None, &dir)?
         }
+        "edit_code" => {
+            let p = path(str_arg(input, "file")?)?;
+            edit_snippet(&p, str_arg(input, "old")?, str_arg(input, "new")?)?
+        }
         "codemap_replace" => {
             let file = rel_arg(&dir, &path(str_arg(input, "file")?)?);
             let out = codemap(&["replace", &file, str_arg(input, "symbol")?], Some(str_arg(input, "code")?), &dir)?;
@@ -542,6 +585,51 @@ fn exec_tool(host: &dyn Host, name: &str, input: &serde_json::Value) -> Result<O
         other => bail!("unknown tool {other}"),
     };
     Ok(Output::Text(text))
+}
+
+/// Replace the one occurrence of `old` in the file with `new`; keep the file's line endings.
+/// JavaScript files are syntax-checked with `node --check` and restored if the edit breaks them.
+fn edit_snippet(p: &Path, old: &str, new: &str) -> Result<String> {
+    let text = std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))?;
+    let crlf = text.contains("\r\n");
+    let (old, new) = if crlf {
+        (old.replace("\r\n", "\n").replace('\n', "\r\n"), new.replace("\r\n", "\n").replace('\n', "\r\n"))
+    } else {
+        (old.to_string(), new.to_string())
+    };
+    if old.is_empty() {
+        bail!("`old` is empty: give the exact snippet to replace");
+    }
+    match text.matches(&old).count() {
+        0 => bail!("`old` was not found in {}: copy it exactly from codemap_show (spaces and line breaks included)", p.display()),
+        1 => {}
+        n => bail!("`old` occurs {n} times in {}: include more surrounding lines so it is unique", p.display()),
+    }
+    let edited = text.replacen(&old, &new, 1);
+    std::fs::write(p, &edited).with_context(|| format!("write {}", p.display()))?;
+    if let Err(e) = js_syntax(p) {
+        std::fs::write(p, &text).ok();
+        return Err(e.context("the edit was not applied"));
+    }
+    let line = text[..text.find(&old).unwrap_or(0)].lines().count() + 1;
+    Ok(format!("edited {} at line {line} ({} → {} lines)", p.display(), old.lines().count(), new.lines().count()))
+}
+
+/// `node --check` for plain JavaScript files; other files pass.
+fn js_syntax(p: &Path) -> Result<()> {
+    let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if !["js", "mjs", "cjs"].contains(&ext.as_str()) {
+        return Ok(());
+    }
+    let out = match Command::new("node").arg("--check").arg(p).output() {
+        Ok(o) => o,
+        Err(_) => return Ok(()), // No node: the scene reload reports the error instead.
+    };
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr);
+    bail!("syntax error: {}", first_lines(err.trim(), 8))
 }
 
 fn is_code(p: &Path) -> bool {
@@ -626,6 +714,7 @@ fn describe_call(name: &str, input: &serde_json::Value) -> String {
         "codemap_map" => format!("codemap map {}", input["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default()),
         "codemap_show" => format!("codemap show {} {}", s("file"), input["symbols"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()),
         "codemap_find" => format!("codemap find {}", s("name")),
+        "edit_code" => format!("edit {}", s("file")),
         "codemap_replace" => format!("codemap replace {} {}", s("file"), s("symbol")),
         "codemap_add" => format!("codemap add {} --after {}", s("file"), s("after")),
         "write_file" => format!("write {}", s("path")),
@@ -662,6 +751,41 @@ mod tests {
 
     #[test]
     fn tool_schemas_are_valid() {
-        assert_eq!(tools().len(), 9);
+        assert_eq!(tools().len(), 10);
+    }
+
+    fn temp(name: &str, text: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("gr-edit-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    #[test]
+    fn edit_snippet_replaces_one_unique_match() {
+        let p = temp("a.mjs", "const a = 1;\nconst b = 2;\n");
+        edit_snippet(&p, "const b = 2;", "const b = 3;").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "const a = 1;\nconst b = 3;\n");
+        assert!(edit_snippet(&p, "const c", "x").unwrap_err().to_string().contains("not found"));
+        assert!(edit_snippet(&p, "const", "x").unwrap_err().to_string().contains("2 times"));
+    }
+
+    #[test]
+    fn edit_snippet_keeps_crlf() {
+        let p = temp("b.mjs", "function f() {\r\n  return 1;\r\n}\r\n");
+        edit_snippet(&p, "{\n  return 1;", "{\n  return 2;").unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "function f() {\r\n  return 2;\r\n}\r\n");
+    }
+
+    #[test]
+    fn edit_snippet_restores_a_syntax_error() {
+        if Command::new("node").arg("--version").output().is_err() {
+            return;
+        }
+        let p = temp("c.mjs", "export const a = [1, 2];\n");
+        let e = edit_snippet(&p, "[1, 2]", "[1, 2").unwrap_err();
+        assert!(format!("{e:#}").contains("syntax error"), "{e:#}");
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "export const a = [1, 2];\n");
     }
 }

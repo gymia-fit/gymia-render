@@ -53,7 +53,8 @@ fn price(model: &str) -> Option<[f64; 4]> {
 impl Tally {
     /// Add one API call's usage.
     #[allow(clippy::too_many_arguments)]
-    pub fn add_call(&mut self, model: &str, input: i64, cache_read: i64, cache_write: i64, output: i64, thinking: i64) {
+    /// `write_1h` is the part of `cache_write` written to the one-hour cache (twice the input price).
+    pub fn add_call(&mut self, model: &str, input: i64, cache_read: i64, cache_write: i64, write_1h: i64, output: i64, thinking: i64) {
         let first = self.calls == 0;
         self.calls += 1;
         self.input += input;
@@ -67,7 +68,13 @@ impl Tally {
         // A call to a model without a price makes the whole estimate unknown.
         let prev = if first { Some(0.0) } else { self.cost };
         self.cost = match (price(model), prev) {
-            (Some(p), Some(c)) => Some(c + input as f64 * p[0] * m + output as f64 * p[1] * m + cache_read as f64 * p[2] * m + cache_write as f64 * p[3] * m),
+            (Some(p), Some(c)) => Some(
+                c + input as f64 * p[0] * m
+                    + output as f64 * p[1] * m
+                    + cache_read as f64 * p[2] * m
+                    + (cache_write - write_1h) as f64 * p[3] * m
+                    + write_1h as f64 * 2.0 * p[0] * m,
+            ),
             _ => None,
         };
     }
@@ -130,8 +137,12 @@ pub struct Record {
     pub usage: Tally,
 }
 
+/// The log file; `GYMIA_RENDER_USAGE` points it elsewhere (the AI eval keeps its runs apart).
 pub fn path() -> PathBuf {
-    super::settings::path().with_file_name("usage.jsonl")
+    match std::env::var_os("GYMIA_RENDER_USAGE") {
+        Some(p) if !p.is_empty() => PathBuf::from(p),
+        _ => super::settings::path().with_file_name("usage.jsonl"),
+    }
 }
 
 pub fn append(r: &Record) -> Result<()> {
@@ -176,9 +187,9 @@ mod tests {
     #[test]
     fn tally_prices_opus_and_merges() {
         let mut t = Tally::default();
-        t.add_call("claude-opus-5-5", 1_000_000, 0, 0, 0, 0);
+        t.add_call("claude-opus-5-5", 1_000_000, 0, 0, 0, 0, 0);
         assert!((t.cost.unwrap() - 4.0).abs() < 1e-9);
-        t.add_call("claude-opus-5-5", 0, 1_000_000, 1_000_000, 1_000_000, 10);
+        t.add_call("claude-opus-5-5", 0, 1_000_000, 1_000_000, 0, 1_000_000, 10);
         assert!((t.cost.unwrap() - (4.0 + 0.2 + 5.0 + 20.0)).abs() < 1e-9);
         assert_eq!(t.calls, 2);
         assert_eq!(t.context, 2_000_000);
@@ -194,10 +205,17 @@ mod tests {
     }
 
     #[test]
+    fn one_hour_cache_writes_cost_twice_the_input_price() {
+        let mut t = Tally::default();
+        t.add_call("claude-opus-5-5", 0, 0, 1_000_000, 1_000_000, 0, 0);
+        assert!((t.cost.unwrap() - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn unknown_model_has_no_cost() {
         let mut t = Tally::default();
-        t.add_call("claude-opus-5-5", 10, 0, 0, 10, 0);
-        t.add_call("some-other-model", 10, 0, 0, 10, 0);
+        t.add_call("claude-opus-5-5", 10, 0, 0, 0, 10, 0);
+        t.add_call("some-other-model", 10, 0, 0, 0, 10, 0);
         assert!(t.cost.is_none());
         assert_eq!(t.models.len(), 2);
     }
