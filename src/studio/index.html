@@ -320,6 +320,16 @@
   .danger { height: 34px; padding: 0 14px; border-radius: 9px; border: 1px solid #ff5d6c55; background: #ff5d6c1a; color: #ff8b95; font: inherit; font-weight: 600; cursor: pointer; }
   .danger:hover { background: #ff5d6c2e; }
   .tertiary.del:hover { color: #ff8b95; }
+  .layer { display: flex; align-items: center; gap: 10px; width: 100%; padding: 6px; border-radius: 9px; border: 0; background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+  .layer:hover { background: var(--panel-2); }
+  .layer .lt { width: 36px; height: 54px; border-radius: 6px; background: #000; object-fit: cover; flex: none; border: 1px solid var(--line); }
+  .layer .nm { flex: 1; min-width: 0; display: grid; }
+  .layer .nm b { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .layer .nm small { color: var(--faint); font-variant-numeric: tabular-nums; }
+  .layer.off .lt, .layer.off .nm { opacity: .4; }
+  .layer .eye { width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); flex: none; }
+  .layer .eye:hover { background: var(--panel-3); color: var(--text); }
+  .layer .eye svg { width: 17px; height: 17px; fill: currentColor; }
   .card-wrap { position: relative; min-width: 0; }
   .card-wrap .card { width: 100%; }
   .card-del { position: absolute; top: 8px; right: 8px; width: 30px; height: 30px; border-radius: 8px; border: 0; background: #0d0e12cc; color: var(--muted); display: grid; place-items: center; cursor: pointer; opacity: 0; transition: opacity .15s; }
@@ -386,7 +396,8 @@
 <!-- ============ editor ============ -->
 <section class="editor" id="editor" hidden>
   <aside class="panel assets" aria-label="Assets">
-    <div class="panel-head"><h2>Assets</h2><button class="tertiary" id="addAsset">Add</button></div>
+    <div class="panel-head"><h2>Scene</h2><button class="tertiary" id="addAsset">Add file</button></div>
+    <div id="layerList"></div>
     <input type="file" id="assetFile" hidden accept=".glb,.gltf,.png,.jpg,.jpeg,.webp,.svg,.gif,.hdr,.mp4,.mov,.webm,.mkv,.m4v,.wav,.mp3,.m4a,.aac,.ogg,.flac,.opus">
     <div id="assetList"></div>
   </aside>
@@ -550,6 +561,21 @@
   </div>
 </dialog>
 
+<dialog id="layerDlg" class="wide" aria-labelledby="layerTitle">
+  <div class="dlg-head">
+    <h2 id="layerTitle"></h2>
+    <button class="icon-btn" id="layerClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6.4 5 12 10.6 17.6 5 19 6.4 13.4 12l5.6 5.6-1.4 1.4-5.6-5.6L6.4 19 5 17.6 10.6 12 5 6.4z"/></svg></button>
+  </div>
+  <div class="dlg-body">
+    <div class="meta-line" id="layerMeta"></div>
+    <div class="preview" id="layerPreview"></div>
+  </div>
+  <div class="dlg-foot">
+    <button class="secondary left" id="layerHide"></button>
+    <button class="primary" id="layerAi">Change with AI</button>
+  </div>
+</dialog>
+
 <dialog id="confirmDlg" aria-labelledby="confirmTitle">
   <form method="dialog">
     <div class="dlg-head"><h2 id="confirmTitle"></h2></div>
@@ -604,7 +630,7 @@ const state = {
   quality: 0.5, blobs: new Map(), inflight: new Map(), drawSeq: 0, clock: null, job: null,
   audioVersion: 0, peaks: null, muted: false, audioOk: false,
   project: null, projects: [], settings: null, assets: [],
-  ai: { since: 0, running: false, timer: 0 }, range: null, selecting: false, assetCtx: null, refs: [],
+  ai: { since: 0, running: false, timer: 0 }, range: null, selecting: false, assetCtx: null, refs: [], hidden: [], layerCtx: null,
   pollTimer: 0,
 };
 const audio = new Audio();
@@ -625,7 +651,7 @@ const total = () => state.meta ? state.meta.frames : 0;
 const lastFrame = () => Math.max(0, total() - 1);
 const fps = () => state.meta ? state.meta.fps : 30;
 const previewH = () => state.meta ? Math.round(state.meta.height * state.quality) : 0;
-const key = (f) => `${state.version}:${state.quality}:${f}`;
+const key = (f) => `${state.version}:${state.quality}:${state.hidden.join(",")}:${f}`;
 const api = async (url, opts) => {
   const r = await fetch(url, opts);
   const ct = r.headers.get("Content-Type") || "";
@@ -682,6 +708,71 @@ async function showHome() {
   thumbQueue = [...g.querySelectorAll("a.card")];
   for (let i = 0; i < 2; i++) nextThumb();
 }
+/* ---- layers ---- */
+const EYE = '<svg viewBox="0 0 24 24"><path d="M12 5c5 0 9 4.5 10 7-1 2.5-5 7-10 7S3 14.5 2 12c1-2.5 5-7 10-7m0 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8m0 2a2 2 0 1 1 0 4 2 2 0 0 1 0-4"/></svg>', EYE_OFF = '<svg viewBox="0 0 24 24"><path d="m3.3 2 18.7 18.7-1.4 1.4-3.3-3.3A10.6 10.6 0 0 1 12 19c-5 0-9-4.5-10-7a14 14 0 0 1 4.2-5.4L1.9 3.4zM12 5c5 0 9 4.5 10 7a13 13 0 0 1-2.8 4.2L15.9 13a4 4 0 0 0-4.9-4.9L8.7 5.8A10 10 0 0 1 12 5"/></svg>';
+function layerRange(l) { return `${fmt(l.from / fps())} – ${fmt((l.to + 1) / fps())}`; }
+function layerThumb(l, h = 108) {
+  const f = Math.round((l.from + l.to) / 2);
+  return `/api/frame?f=${f}&h=${h}&solo=${encodeURIComponent(l.name)}&v=${state.version}`;
+}
+function renderLayers() {
+  const layers = (state.meta && state.meta.layers) || [];
+  const box = $("layerList");
+  if (!layers.length) {
+    box.innerHTML = state.meta ? '<div class="asset-group"><h3>Layers</h3><div class="empty-note">This scene has no named layers yet. Ask the AI to “split the scene into layers” to change one piece at a time.</div></div>' : "";
+    return;
+  }
+  // Listed front to back, like a layer stack.
+  box.innerHTML = `<div class="asset-group"><h3>Layers</h3>${[...layers].reverse().map((l) => {
+    const off = state.hidden.includes(l.name);
+    return `<div class="layer${off ? " off" : ""}" role="button" tabindex="0" data-layer="${esc(l.name)}">
+      <img class="lt" loading="lazy" alt="" src="${layerThumb(l)}">
+      <span class="nm"><b>${esc(l.name)}</b><small>${layerRange(l)}</small></span>
+      <span class="eye" role="button" tabindex="0" data-eye="${esc(l.name)}" title="${off ? "Show" : "Hide"} in the preview" aria-label="${off ? "Show" : "Hide"} ${esc(l.name)}">${off ? EYE_OFF : EYE}</span>
+    </div>`;
+  }).join("")}</div>`;
+}
+function toggleLayer(name) {
+  state.hidden = state.hidden.includes(name) ? state.hidden.filter((h) => h !== name) : [...state.hidden, name];
+  state.blobs.clear();
+  renderLayers();
+  draw(state.frame);
+}
+let currentLayer = null;
+function openLayer(name) {
+  const l = ((state.meta && state.meta.layers) || []).find((x) => x.name === name);
+  if (!l) return;
+  currentLayer = l;
+  $("layerTitle").textContent = l.name;
+  $("layerMeta").textContent = `Layer · on screen ${layerRange(l)} · shown alone`;
+  const f = state.frame >= l.from && state.frame <= l.to ? state.frame : Math.round((l.from + l.to) / 2);
+  $("layerPreview").innerHTML = `<img alt="${esc(l.name)}" src="/api/frame?f=${f}&h=720&solo=${encodeURIComponent(l.name)}&v=${state.version}">`;
+  $("layerHide").textContent = state.hidden.includes(l.name) ? "Show in preview" : "Hide in preview";
+  $("layerAi").hidden = !(state.settings && state.settings.ai);
+  $("layerDlg").showModal();
+}
+$("layerList").addEventListener("click", (e) => {
+  const eye = e.target.closest("[data-eye]");
+  if (eye) { e.stopPropagation(); toggleLayer(eye.dataset.eye); return; }
+  const row = e.target.closest("[data-layer]");
+  if (row) openLayer(row.dataset.layer);
+});
+$("layerList").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const t = e.target.closest("[data-eye], [data-layer]");
+  if (!t) return;
+  e.preventDefault();
+  t.click();
+});
+$("layerClose").onclick = () => $("layerDlg").close();
+$("layerHide").onclick = () => { if (currentLayer) toggleLayer(currentLayer.name); $("layerDlg").close(); };
+$("layerAi").onclick = () => {
+  state.layerCtx = currentLayer ? currentLayer.name : null;
+  $("layerDlg").close();
+  renderChips();
+  $("aiPrompt").focus();
+};
+
 /* ---- delete ---- */
 function askConfirm(title, text, ok = "Delete") {
   $("confirmTitle").textContent = title;
@@ -774,7 +865,7 @@ async function showEditor(id) {
   document.title = `${$("projName").textContent} · gymia-render studio`;
   if (state.project !== id) {
     pause();
-    state.meta = null; state.version = 0; state.blobs.clear(); state.range = null; state.assetCtx = null; state.frame = 0;
+    state.meta = null; state.version = 0; state.blobs.clear(); state.range = null; state.assetCtx = null; state.layerCtx = null; state.hidden = []; state.frame = 0;
     $("frameWrap").hidden = true; $("empty").hidden = false; $("empty").textContent = "Loading…";
     showError(null);
     const switching = state.project !== null;
@@ -817,7 +908,8 @@ function fetchFrame(f) {
   const k = key(f);
   if (state.blobs.has(k)) return Promise.resolve(state.blobs.get(k));
   if (state.inflight.has(k)) return state.inflight.get(k);
-  const p = fetch(`/api/frame?f=${f}&h=${previewH()}&v=${state.version}`)
+  const hide = state.hidden.length ? `&hide=${encodeURIComponent(state.hidden.join(","))}` : "";
+  const p = fetch(`/api/frame?f=${f}&h=${previewH()}&v=${state.version}${hide}`)
     .then((r) => { if (!r.ok) throw new Error(`frame ${f}: HTTP ${r.status}`); return r.blob(); })
     .then((b) => { state.blobs.set(k, b); return b; })
     .finally(() => state.inflight.delete(k));
@@ -920,6 +1012,8 @@ function applyMeta(m) {
   if (state.range) state.range = [Math.min(state.range[0], lastFrame()), Math.min(state.range[1], lastFrame())];
   $("frameWrap").hidden = false;
   $("empty").hidden = true;
+  state.hidden = state.hidden.filter((h) => (m.layers || []).some((l) => l.name === h));
+  renderLayers();
   if (dimsChanged) { sizeCanvas(); fitStage(); }
   buildTicks();
   updateTransport();
@@ -1373,6 +1467,7 @@ $("keyRemove").onclick = async () => {
 function renderChips() {
   const chips = [];
   if (state.range && state.meta) chips.push(`<span class="chip part">Part ${fmt(state.range[0] / fps())} – ${fmt((state.range[1] + 1) / fps())}<button data-clear="range" aria-label="Clear part">✕</button></span>`);
+  if (state.layerCtx) chips.push(`<span class="chip asset">Layer: ${esc(state.layerCtx)}<button data-clear="layer" aria-label="Clear layer">✕</button></span>`);
   if (state.assetCtx) chips.push(`<span class="chip asset">${esc(state.assetCtx.replace(/^.*\//, ""))}<button data-clear="asset" aria-label="Clear asset">✕</button></span>`);
   state.refs.forEach((r, i) => chips.push(`<span class="chip ref" title="Reference: ${esc(r)}"><img alt="" src="/api/asset?path=${encodeURIComponent(r)}"><button data-clear="ref" data-i="${i}" aria-label="Remove reference">✕</button></span>`));
   $("aiChips").innerHTML = chips.join("");
@@ -1383,6 +1478,7 @@ $("aiChips").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-clear]");
   if (!b) return;
   if (b.dataset.clear === "range") { state.range = null; updateTransport(); }
+  else if (b.dataset.clear === "layer") state.layerCtx = null;
   else if (b.dataset.clear === "ref") { state.refs.splice(+b.dataset.i, 1); loadAssets(); }
   else state.assetCtx = null;
   renderChips();
@@ -1497,7 +1593,7 @@ $("aiForm").onsubmit = async (e) => {
   if (!prompt) return;
   if (state.ai.running) {
     // Keep the studio usable: hold the message and send it when this edit finishes.
-    state.ai.queued = { prompt, range: state.range, asset: state.assetCtx, references: state.refs };
+    state.ai.queued = { prompt, range: state.range, asset: state.assetCtx, references: state.refs, layer: state.layerCtx };
     $("aiPrompt").value = "";
     state.refs = [];
     renderChips();
@@ -1506,7 +1602,7 @@ $("aiForm").onsubmit = async (e) => {
   }
   $("aiSend").disabled = true;
   try {
-    await postJson("/api/ai", { prompt, frame: state.frame, range: state.range, asset: state.assetCtx, references: state.refs });
+    await postJson("/api/ai", { prompt, frame: state.frame, range: state.range, asset: state.assetCtx, references: state.refs, layer: state.layerCtx });
     $("aiPrompt").value = "";
     state.refs = [];
     renderChips();
@@ -1528,7 +1624,7 @@ async function sendQueued() {
   state.ai.queued = null;
   showQueued();
   try {
-    await postJson("/api/ai", { prompt: q.prompt, frame: state.frame, range: q.range, asset: q.asset, references: q.references });
+    await postJson("/api/ai", { prompt: q.prompt, frame: state.frame, range: q.range, asset: q.asset, references: q.references, layer: q.layer });
     state.ai.running = true;
     aiUi();
     pollAi();

@@ -99,9 +99,21 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(Studio(Mutex::new(None)))
         .setup(|app| {
+            // 1440x900, shrunk to fit the screen (minus room for the taskbar and title bar):
+            // on a 1536x864 laptop screen the full size hid the timeline below the screen edge.
+            let (w, h) = app
+                .primary_monitor()
+                .ok()
+                .flatten()
+                .map(|m| {
+                    let s = m.size().to_logical::<f64>(m.scale_factor());
+                    ((s.width * 0.94).min(1440.0), ((s.height - 90.0) * 0.96).min(900.0))
+                })
+                .unwrap_or((1280.0, 760.0));
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Gymia Render Studio")
-                .inner_size(1440.0, 900.0)
+                .inner_size(w.max(900.0), h.max(600.0))
+                .center()
                 .min_inner_size(900.0, 600.0)
                 .initialization_script(INIT_SCRIPT)
                 .on_navigation(|url| {

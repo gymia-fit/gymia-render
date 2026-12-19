@@ -374,6 +374,10 @@ pub struct Group {
     pub oy: f32,
     #[serde(default)]
     pub clip: Option<Clip>,
+    /// Names a top-level group as a layer of the scene ("Sky", "Castle"): the studio lists
+    /// layers, shows one alone or hides it, and lets the AI change one layer only.
+    #[serde(default)]
+    pub layer: Option<String>,
     pub children: Vec<Node>,
 }
 

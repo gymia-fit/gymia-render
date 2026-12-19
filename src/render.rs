@@ -848,13 +848,18 @@ pub static PROF: std::sync::LazyLock<std::sync::Mutex<std::collections::BTreeMap
 /// Frame `idx` drawn at `scale` (0 < scale <= 1) of the spec size, for fast previews.
 /// Layout is unchanged; everything is drawn through one scale transform.
 pub fn render_frame_scaled(spec: &Spec, scene: &Scene, idx: usize, scale: f32) -> Pixmap {
+    render_nodes_scaled(spec, scene, &spec.frames[idx], scale)
+}
+
+/// Paint `nodes` (a frame, or part of one) at `scale` on the spec's background.
+pub fn render_nodes_scaled(spec: &Spec, scene: &Scene, nodes: &[Node], scale: f32) -> Pixmap {
     let w = ((spec.width as f32 * scale).round() as u32).max(1);
     let h = ((spec.height as f32 * scale).round() as u32).max(1);
     let mut pm = Pixmap::new(w, h).unwrap();
     pm.fill(parse_color(&spec.background));
     let mut ctx = Ctx { pm: &mut pm, mask: None };
     let t = Transform::from_scale(w as f32 / spec.width as f32, h as f32 / spec.height as f32);
-    for n in &spec.frames[idx] {
+    for n in nodes {
         scene.paint_root(n, &mut ctx, t, 1.0);
     }
     pm
